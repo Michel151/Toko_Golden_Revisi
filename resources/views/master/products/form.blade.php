@@ -12,6 +12,8 @@
 .product-supplier-select .ts-control .item{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .product-supplier-select .ts-dropdown .option{overflow-wrap:anywhere}
 .product-supplier-select.focus .ts-control{border-color:#198754;box-shadow:0 0 0 .2rem rgba(25,135,84,.15)}
+.location-threshold-input.is-inactive{background:#f4f6f5;border-style:dashed}
+.location-threshold-input.is-inactive:focus{background:#fff}
 </style>
 @endpush
 
@@ -165,20 +167,19 @@
 
             $locationThresholds = $productLocations ?? collect();
             // Ambil angka dan satuan stok minimum untuk satu gudang.
-            $locationThresholdChoice = function ($locationId) use ($thresholdUnitChoice, $locationThresholds, $thresholdBaseIndex) {
-                if (old("locations.{$locationId}") !== null) {
+            // Gudang yang belum aktif ditampilkan kosong; isian kosong yang gagal disimpan juga tetap kosong.
+            $hasOldInput = session()->hasOldInput();
+            $locationThresholdChoice = function ($locationId) use ($thresholdUnitChoice, $locationThresholds, $thresholdBaseIndex, $hasOldInput) {
+                if ($hasOldInput) {
                     return [
                         old("location_units.{$locationId}", $thresholdBaseIndex),
-                        old("locations.{$locationId}"),
+                        old("locations.{$locationId}") ?? '',
                     ];
                 }
+                if (!$locationThresholds->has($locationId)) return [$thresholdBaseIndex, ''];
 
                 return $thresholdUnitChoice($locationThresholds[$locationId]->min_stock ?? 0);
             };
-            // Tentukan lokasi yang sudah dicentang saat form dibuka.
-            $activeLocationIds = collect(old('active_locations', isset($product) ? $locationThresholds->keys()->all() : []))
-                ->map(fn ($locationId) => (int) $locationId)
-                ->all();
         @endphp
 
         {{-- Min Stok Total --}}
@@ -278,6 +279,9 @@
             $baseIndex = $baseIndex ?? count($existingProductUnits) - 1;
             $purchaseIndex = $purchaseIndex ?? 0;
             $saleIndex = $saleIndex ?? $baseIndex;
+
+            // Harga beli terakhir per satuan dasar, hanya untuk ditampilkan (tidak bisa diubah di form ini).
+            $baseUnitCost = isset($product) ? $product->lastBuyBaseCost() : 0;
         @endphp
 
         {{-- Satuan & Harga --}}
@@ -300,15 +304,16 @@
                     <input type="hidden" name="default_purchase_unit_index" id="purchaseUnitIndex" value="{{ $purchaseIndex }}">
                     <input type="hidden" name="default_sale_unit_index" id="saleUnitIndex" value="{{ $saleIndex }}">
                     <div class="table-responsive">
-                        <table class="table align-middle mb-2" id="productUnitsTable">
+                        <table class="table align-middle mb-2" id="productUnitsTable" data-base-unit-cost="{{ round((float) $baseUnitCost, 10) }}">
                             <thead>
                                 <tr>
                                     <th style="min-width:190px">Satuan</th>
                                     <th style="min-width:120px">Berisi</th>
                                     <th style="min-width:190px">Satuan Isi</th>
                                     <th class="d-none" aria-hidden="true">Total ke Dasar</th>
-                                    <th style="min-width:150px">Harga Beli</th>
+                                    <th style="min-width:170px">Harga Beli Terakhir</th>
                                     <th style="min-width:150px">Harga Jual</th>
+                                    <th class="text-end" style="min-width:100px">Margin</th>
                                     <th class="text-center">Dasar</th>
                                     <th class="text-center">Beli</th>
                                     <th class="text-center">Jual</th>
@@ -350,17 +355,18 @@
                                     <td>
                                         <div class="input-group">
                                             <span class="input-group-text">Rp</span>
-                                            <input type="text" name="product_units[{{ $i }}][buy_price]" class="form-control buy-price-input"
-                                                   value="{{ number_format((float) ($unitRow['buy_price'] ?? 0), 2, ',', '.') }}" inputmode="decimal">
+                                            <input type="text" class="form-control buy-price-display bg-body-secondary" value="—"
+                                                   readonly tabindex="-1" aria-label="Harga beli terakhir">
                                         </div>
                                     </td>
                                     <td>
                                         <div class="input-group">
                                             <span class="input-group-text">Rp</span>
-                                            <input type="text" name="product_units[{{ $i }}][sell_price]" class="form-control js-currency-input"
+                                            <input type="text" name="product_units[{{ $i }}][sell_price]" class="form-control js-currency-input sell-price-input"
                                                    value="{{ number_format((float) ($unitRow['sell_price'] ?? 0), 0, ',', '.') }}" inputmode="numeric" required>
                                         </div>
                                     </td>
+                                    <td class="text-end margin-cell"><div class="fw-semibold margin-percent">—</div><div class="small text-muted margin-amount"></div></td>
                                     <td class="text-center"><input type="radio" class="form-check-input base-radio" name="base_unit_radio" value="{{ $i }}" @checked((string) $baseIndex === (string) $i)></td>
                                     <td class="text-center"><input type="radio" class="form-check-input purchase-radio" name="purchase_unit_radio" value="{{ $i }}" @checked((string) $purchaseIndex === (string) $i)></td>
                                     <td class="text-center"><input type="radio" class="form-check-input sale-radio" name="sale_unit_radio" value="{{ $i }}" @checked((string) $saleIndex === (string) $i)></td>
@@ -371,6 +377,10 @@
                         </table>
                     </div>
                     <div class="form-text">Contoh rokok: Dus berisi 6 Bal, Bal berisi 10 Slop, Slop berisi 10 Bungkus, Bungkus pilih Dasar.</div>
+                    <div class="form-text">
+                        <i class="bi bi-lock me-1"></i>Harga beli tidak diisi di sini. Nilainya diperbarui otomatis dari penerimaan barang terakhir
+                        atau import barang. Margin = (harga jual − harga beli) ÷ harga beli.
+                    </div>
                     <div class="small fw-semibold mt-2" id="unitPreview"></div>
                 </div>
             </div>
@@ -382,28 +392,22 @@
             <div class="card table-card">
                 <div class="card-header bg-white border-0 pt-3">
                     <h6 class="fw-bold mb-0"><i class="bi bi-geo-alt me-2"></i>Stok Minimum per Lokasi</h6>
+                    <div class="small text-muted mt-1">Isi angka (termasuk 0) agar barang aktif di gudang tersebut. Kosongkan jika barang tidak disimpan di gudang itu.</div>
                 </div>
                 <div class="card-body">
                     <div class="row g-3">
                         @foreach($locations as $location)
                         @php
                             [$locationUnitIndex, $locationDisplayQty] = $locationThresholdChoice($location->id);
-                            $locationActive = in_array((int) $location->id, $activeLocationIds, true);
                         @endphp
                         <div class="col-md-4">
-                            <div class="form-check mb-2">
-                                <input class="form-check-input location-active-check" type="checkbox"
-                                       name="active_locations[]" value="{{ $location->id }}"
-                                       id="active_location_{{ $location->id }}" @checked($locationActive)>
-                                <label class="form-check-label fw-semibold" for="active_location_{{ $location->id }}">
-                                    {{ $location->name }}
-                                </label>
-                            </div>
+                            <label class="form-label fw-semibold mb-2" for="location_threshold_{{ $location->id }}">{{ $location->name }}</label>
                             <div class="input-group">
-                                <input type="number" name="locations[{{ $location->id }}]" class="form-control location-threshold-input"
-                                       value="{{ $locationDisplayQty }}"
-                                       min="0" step="0.01" placeholder="0" @disabled(!$locationActive)>
-                                <select name="location_units[{{ $location->id }}]" class="form-select threshold-unit-select location-threshold-unit" style="max-width:130px" @disabled(!$locationActive)>
+                                <input type="number" name="locations[{{ $location->id }}]" id="location_threshold_{{ $location->id }}"
+                                       class="form-control location-threshold-input {{ $locationDisplayQty === '' ? 'is-inactive' : '' }} @error("locations.{$location->id}") is-invalid @enderror"
+                                       value="{{ $locationDisplayQty }}" min="0" step="any" placeholder="—"
+                                       title="Kosongkan jika barang tidak aktif di {{ $location->name }}">
+                                <select name="location_units[{{ $location->id }}]" class="form-select threshold-unit-select location-threshold-unit" style="max-width:130px">
                                     @foreach($thresholdProductUnits as $i => $unitRow)
                                     <option value="{{ $i }}" @selected((string) $locationUnitIndex === (string) $i)>
                                         {{ $units->firstWhere('id', $unitRow['unit_id'] ?? null)?->name ?? 'Satuan' }}
@@ -411,7 +415,8 @@
                                     @endforeach
                                 </select>
                             </div>
-                            <div class="form-text">Jika stok ≤ ini, notifikasi transfer muncul.</div>
+                            @error("locations.{$location->id}")<div class="text-danger small mt-1">{{ $message }}</div>@enderror
+                            <div class="form-text location-status-text">{{ $locationDisplayQty === '' ? 'Tidak aktif di gudang ini.' : 'Jika stok ≤ ini, notifikasi transfer muncul.' }}</div>
                         </div>
                         @endforeach
                     </div>
@@ -556,11 +561,11 @@ function updateUnitPreview() {
     document.getElementById('unitPreview').textContent = rows.length
         ? sortedRows.map(row => `${row.unit} = ${new Intl.NumberFormat('id-ID').format(row.conversion)} ${base}`).join(' | ')
         : '';
-    updateBuyPrices(domRows, rows);
+    updatePriceInfo(domRows, rows);
 }
 
-// Ubah teks harga menjadi angka untuk dihitung.
-function parseBuyPrice(value) {
+// Ubah teks harga jual menjadi angka untuk dihitung.
+function parsePrice(value) {
     const cleaned = String(value ?? '').replace(/[^\d,.]/g, '');
     if (cleaned.includes(',')) return Number(cleaned.replace(/\./g, '').replace(',', '.')) || 0;
     if (/^\d+\.\d{1,2}$/.test(cleaned)) return Number(cleaned);
@@ -568,27 +573,35 @@ function parseBuyPrice(value) {
 }
 
 // Tampilkan harga dengan format angka Indonesia.
-function formatBuyPrice(value) {
+function formatPrice(value) {
     return new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 }).format(value);
 }
 
-// Hitung harga beli satuan lain dari harga satuan yang dipilih untuk beli.
-function updateBuyPrices(domRows, rows) {
-    const purchaseIndex = Number(document.getElementById('purchaseUnitIndex').value);
-    const purchaseRow = domRows[purchaseIndex];
-    if (!purchaseRow) return;
-    const purchasePrice = parseBuyPrice(purchaseRow.querySelector('.buy-price-input').value);
-    const purchaseConversion = rows.find(row => row.index === purchaseIndex)?.conversion || 0;
-
+// Tampilkan harga beli terakhir setiap satuan dan margin terhadap harga jualnya.
+function updatePriceInfo(domRows, rows) {
+    // Harga beli terakhir per satuan dasar dari data tersimpan; form ini hanya menampilkannya.
+    const baseUnitCost = Number(document.getElementById('productUnitsTable')?.dataset.baseUnitCost) || 0;
     domRows.forEach((row, index) => {
-        const input = row.querySelector('.buy-price-input');
-        input.readOnly = index !== purchaseIndex;
-        input.classList.toggle('bg-body-secondary', input.readOnly);
-        if (!input.readOnly) return;
         const conversion = rows.find(unit => unit.index === index)?.conversion || 0;
-        input.value = purchaseConversion > 0 && conversion > 0
-            ? formatBuyPrice(Math.round((purchasePrice * conversion / purchaseConversion + Number.EPSILON) * 100) / 100)
-            : '';
+        const buyPrice = baseUnitCost > 0 && conversion > 0
+            ? Math.round((baseUnitCost * conversion + Number.EPSILON) * 100) / 100
+            : 0;
+        const sellPrice = parsePrice(row.querySelector('.sell-price-input').value);
+        const percent = row.querySelector('.margin-percent');
+        const amount = row.querySelector('.margin-amount');
+
+        row.querySelector('.buy-price-display').value = buyPrice > 0 ? formatPrice(buyPrice) : '—';
+        percent.classList.remove('text-danger', 'text-success');
+        if (buyPrice <= 0) {
+            percent.textContent = '—';
+            amount.textContent = baseUnitCost > 0 ? '' : 'Belum ada harga beli';
+            return;
+        }
+        const profit = sellPrice - buyPrice;
+        percent.textContent = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1, minimumFractionDigits: 1 }).format(profit / buyPrice * 100) + '%';
+        percent.classList.add(profit < 0 ? 'text-danger' : 'text-success');
+        amount.textContent = (profit < 0 ? '−Rp' : 'Rp') + formatPrice(Math.abs(Math.round(profit)));
+        amount.classList.toggle('text-danger', profit < 0);
     });
 }
 
@@ -602,8 +615,9 @@ function addProductUnitRow() {
         <td><input type="number" name="product_units[${productUnitIndex}][contains_quantity]" class="form-control contains-qty-input" value="1" min="0.0001" step="0.0001" required><input type="hidden" name="product_units[${productUnitIndex}][conversion_to_base]" class="conversion-input" value="1"></td>
         <td><select name="product_units[${productUnitIndex}][contains_unit_index]" class="form-select contains-unit-select"><option value="">Dasar</option></select></td>
         <td class="d-none" aria-hidden="true"><input type="text" class="form-control conversion-preview" value="1" readonly></td>
-        <td><div class="input-group"><span class="input-group-text">Rp</span><input type="text" name="product_units[${productUnitIndex}][buy_price]" class="form-control buy-price-input" value="0" inputmode="decimal"></div></td>
-        <td><div class="input-group"><span class="input-group-text">Rp</span><input type="text" name="product_units[${productUnitIndex}][sell_price]" class="form-control js-currency-input" value="0" inputmode="numeric" required></div></td>
+        <td><div class="input-group"><span class="input-group-text">Rp</span><input type="text" class="form-control buy-price-display bg-body-secondary" value="—" readonly tabindex="-1" aria-label="Harga beli terakhir"></div></td>
+        <td><div class="input-group"><span class="input-group-text">Rp</span><input type="text" name="product_units[${productUnitIndex}][sell_price]" class="form-control js-currency-input sell-price-input" value="0" inputmode="numeric" required></div></td>
+        <td class="text-end margin-cell"><div class="fw-semibold margin-percent">—</div><div class="small text-muted margin-amount"></div></td>
         <td class="text-center"><input type="radio" class="form-check-input base-radio" name="base_unit_radio" value="${productUnitIndex}"></td>
         <td class="text-center"><input type="radio" class="form-check-input purchase-radio" name="purchase_unit_radio" value="${productUnitIndex}"></td>
         <td class="text-center"><input type="radio" class="form-check-input sale-radio" name="sale_unit_radio" value="${productUnitIndex}"></td>
@@ -616,12 +630,7 @@ function addProductUnitRow() {
 }
 
 document.getElementById('addProductUnit').addEventListener('click', addProductUnitRow);
-document.getElementById('productUnitsTable').addEventListener('input', function(event) {
-    if (event.target.matches('.buy-price-input')) {
-        const [whole, decimal] = event.target.value.replace(/[^\d,]/g, '').split(',');
-        event.target.value = (whole ? formatBuyPrice(Number(whole)) : '')
-            + (decimal !== undefined ? ',' + decimal.slice(0, 2) : '');
-    }
+document.getElementById('productUnitsTable').addEventListener('input', function() {
     updateUnitPreview();
 });
 document.getElementById('productUnitsTable').addEventListener('change', function(event) {
@@ -644,22 +653,20 @@ document.getElementById('productUnitsTable').addEventListener('click', function(
     button.closest('tr').remove();
     refreshProductUnitRows();
 });
-document.querySelectorAll('.buy-price-input').forEach(input => {
-    input.value = formatBuyPrice(parseBuyPrice(input.value));
-});
 refreshProductUnitRows();
 
-document.querySelectorAll('.location-active-check').forEach(checkbox => {
-    // Aktifkan isian stok minimum untuk lokasi yang dicentang.
-    function syncLocationInputs() {
-        const wrapper = checkbox.closest('.col-md-4');
-        wrapper.querySelectorAll('.location-threshold-input, .location-threshold-unit').forEach(input => {
-            input.disabled = !checkbox.checked;
-        });
+document.querySelectorAll('.location-threshold-input').forEach(input => {
+    // Kotak kosong berarti barang tidak aktif di gudang itu; tampilkan statusnya langsung.
+    function syncLocationStatus() {
+        const inactive = input.value.trim() === '';
+        input.classList.toggle('is-inactive', inactive);
+        input.closest('.col-md-4').querySelector('.location-status-text').textContent = inactive
+            ? 'Tidak aktif di gudang ini.'
+            : 'Jika stok ≤ ini, notifikasi transfer muncul.';
     }
 
-    checkbox.addEventListener('change', syncLocationInputs);
-    syncLocationInputs();
+    input.addEventListener('input', syncLocationStatus);
+    syncLocationStatus();
 });
 </script>
 @endpush

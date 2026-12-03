@@ -78,6 +78,33 @@
     <div class="col-lg-5"><div class="card detail-card h-100"><div class="card-header bg-white border-0 pt-3"><h6 class="fw-bold mb-0"><i class="bi bi-tags text-warning me-2"></i>Informasi Harga</h6></div><div class="card-body d-flex flex-column gap-3">
         @foreach($product->productUnits->sortByDesc('conversion_to_base') as $productUnit)<div class="price-box"><div class="small text-muted">{{ $productUnit->unit->name }}</div><div class="fs-5 fw-bold text-success">Rp {{ number_format($productUnit->sell_price,0,',','.') }}</div><small class="text-muted">Beli: Rp {{ number_format($productUnit->buy_price,0,',','.') }}</small></div>@endforeach
     </div></div></div>
+    {{-- Daftar harga beli dari setiap supplier, termurah di atas. --}}
+    <div class="col-12"><div class="card detail-card" id="supplier-prices">
+        <div class="card-header bg-white border-0 pt-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <div><h6 class="fw-bold mb-1"><i class="bi bi-truck text-primary me-2"></i>Daftar Harga Supplier</h6><small class="text-muted">Harga per {{ $supplierPrices['unit'] ?? 'satuan beli' }}, diperbarui otomatis dari penerimaan barang terakhir setiap supplier</small></div>
+            @if($product->is_active && $product->suppliers->isNotEmpty() && auth()->user()->canAccessRoute('purchase.orders.create'))<a href="{{ route('purchase.orders.create', ['product_id' => $product->id]) }}" class="btn btn-sm btn-outline-primary"><i class="bi bi-cart-plus me-1"></i>Buat PO</a>@endif
+        </div>
+        @if(empty($supplierPrices['suppliers']))
+            <div class="card-body pt-0"><span class="text-muted">Belum ada supplier untuk barang ini. Hubungkan di menu Barang atau Supplier.</span></div>
+        @else
+        <div class="table-responsive"><table class="table table-hover align-middle mb-0"><thead><tr><th>Supplier</th><th class="text-end">Harga per {{ $supplierPrices['unit'] ?? 'Satuan Beli' }}</th><th>Diperbarui dari</th></tr></thead><tbody>
+            @foreach($supplierPrices['suppliers'] as $supplierPrice)
+            <tr>
+                <td class="fw-semibold">{{ $supplierPrice['name'] }}</td>
+                <td class="text-end text-nowrap">
+                    @if($supplierPrice['price'] > 0)
+                        Rp {{ number_format($supplierPrice['price'], 0, ',', '.') }}
+                        @if($supplierPrice['is_cheapest'])<span class="badge bg-success ms-1">Termurah</span>@endif
+                    @else
+                        <span class="text-muted">Belum ada harga</span>
+                    @endif
+                </td>
+                <td class="small text-muted">{{ $supplierPrice['last_receipt_date'] ? 'Penerimaan '.\Carbon\Carbon::parse($supplierPrice['last_receipt_date'])->format('d/m/Y') : ($supplierPrice['price'] > 0 ? 'Diisi manual' : '—') }}</td>
+            </tr>
+            @endforeach
+        </tbody></table></div>
+        @endif
+    </div></div>
 </div>
 @elseif($activeTab==='stock')
 <div class="card detail-card"><div class="card-header bg-white border-0 py-3 d-flex justify-content-between"><div><h6 class="fw-bold mb-1">Distribusi Stok per Lokasi</h6><small class="text-muted">Jumlah persediaan dan batas minimum setiap gudang</small></div><span class="badge bg-{{ $isLow?'danger':'success' }} align-self-center">Total: {{ $product->displayStock($totalStock) }}</span></div><div class="table-responsive"><table class="table table-hover align-middle mb-0"><thead><tr><th>Lokasi</th><th class="text-end">Stok Saat Ini</th><th class="text-end">Minimum</th><th style="width:25%">Tingkat Stok</th><th class="text-center">Status</th></tr></thead><tbody>

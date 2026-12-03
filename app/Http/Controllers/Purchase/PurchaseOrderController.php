@@ -62,8 +62,9 @@ class PurchaseOrderController extends Controller
             ? Supplier::with(['products' => fn ($query) => $query->where('products.is_active', true)->with(['buyUnit', 'productUnits.unit'])])->find($selectedSupplierId)?->products ?? collect()
             : collect();
         $supplierProductsJson = $this->supplierProductsJson();
+        $productComparisonsJson = $this->productComparisonsJson();
 
-        return view('purchase.orders.form', compact('suppliers', 'products', 'supplierProductsJson', 'notificationProduct', 'selectedSupplierId'));
+        return view('purchase.orders.form', compact('suppliers', 'products', 'supplierProductsJson', 'productComparisonsJson', 'notificationProduct', 'selectedSupplierId'));
     }
 
     // Memvalidasi dan menyimpan PO baru, lalu mengonfirmasinya jika diminta.
@@ -144,8 +145,9 @@ class PurchaseOrderController extends Controller
         $selectedSupplierId = old('supplier_id', $order->supplier_id);
         $products = Supplier::with(['products' => fn ($query) => $query->where('products.is_active', true)->with(['buyUnit', 'productUnits.unit'])])->find($selectedSupplierId)?->products ?? collect();
         $supplierProductsJson = $this->supplierProductsJson();
+        $productComparisonsJson = $this->productComparisonsJson();
 
-        return view('purchase.orders.form', compact('order', 'suppliers', 'products', 'supplierProductsJson'));
+        return view('purchase.orders.form', compact('order', 'suppliers', 'products', 'supplierProductsJson', 'productComparisonsJson'));
     }
 
     // Memperbarui identitas dan seluruh rincian barang pada draf PO.
@@ -285,6 +287,27 @@ class PurchaseOrderController extends Controller
                     ->values()
                     ->all(),
             ])
+            ->all();
+    }
+
+    // Menyiapkan perbandingan harga supplier untuk setiap barang aktif, dipakai panel "cari barang dulu" di form PO.
+    private function productComparisonsJson(): array
+    {
+        $prices = app(\App\Services\PurchasePriceService::class);
+        $lastReceiptDates = $prices->lastReceiptDates();
+
+        return \App\Models\Product::where('is_active', true)
+            ->with(['buyUnit', 'productUnits.unit', 'stocks', 'suppliers'])
+            ->orderBy('name')
+            ->get()
+            ->mapWithKeys(fn ($product) => [$product->id => [
+                'id' => $product->id,
+                'name' => $product->name,
+                'barcode' => $product->barcode,
+                'stock' => $product->displayStock((float) $product->stocks->sum('quantity')),
+                'min_stock' => $product->displayStock((float) $product->min_stock_total),
+                'is_low' => (float) $product->stocks->sum('quantity') <= (float) $product->min_stock_total,
+            ] + $prices->supplierComparison($product, $lastReceiptDates)])
             ->all();
     }
 

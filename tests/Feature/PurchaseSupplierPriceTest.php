@@ -157,7 +157,23 @@ class PurchaseSupplierPriceTest extends TestCase
         $this->receive($order,6,$token)->assertSessionHasNoErrors();
         $this->assertSame($count,DB::table('inventory_cost_entries')->count());
         $this->assertEquals(72000,$this->product->fresh()->buy_price);
-        $this->assertEquals(65000,$this->two->products()->first()->pivot->buy_price);
+        // Harga supplier pengirim ikut mengikuti faktur terbarunya (per Dus), supplier lain tetap.
+        $this->assertEquals(72000,$this->two->products()->first()->pivot->buy_price);
+        $this->assertEquals(66000,$this->one->products()->first()->pivot->buy_price);
+    }
+
+    public function test_receipts_update_only_the_sending_suppliers_price_from_its_latest_receipt(): void
+    {
+        $this->receive($this->order(50000),2,null,'2026-10-27')->assertSessionHasNoErrors();
+        $this->assertEquals(50000,$this->two->products()->first()->pivot->buy_price);
+        // Penerimaan berikutnya memakai satuan Botol; harga supplier disimpan per Dus (satuan beli default).
+        $this->receive($this->order(3000,$this->bottle,6),6,null,'2026-10-28')->assertSessionHasNoErrors();
+        $this->assertEquals(72000,$this->two->products()->first()->pivot->buy_price);
+        $this->assertEquals(66000,$this->one->products()->first()->pivot->buy_price);
+        // Penerimaan tanpa barang baik juga tidak mengubah harga supplier.
+        $this->receive($this->order(1000),0,null,'2026-10-28',['quantity_missing'=>2,'reason'=>'Belum datang'])->assertSessionHasNoErrors();
+        $this->assertEquals(72000,$this->two->products()->first()->pivot->buy_price);
+        $this->get(route('purchase.orders.supplier-products',$this->two))->assertOk()->assertJsonPath('0.price',72000);
     }
 
     public function test_problem_only_and_failed_receipts_do_not_update_master_prices(): void

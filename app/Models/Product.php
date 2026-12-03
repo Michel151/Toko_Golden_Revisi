@@ -90,6 +90,15 @@ class Product extends Model
         return $unit && (float) $unit->conversion_to_base > 0 ? (float) $unit->buy_price / (float) $unit->conversion_to_base : (float) $this->buy_price;
     }
 
+    // Harga beli terakhir per satuan dasar (dari penerimaan barang atau import), bukan biaya rata-rata.
+    public function lastBuyBaseCost(): float
+    {
+        $unit = $this->productUnits->firstWhere('is_default_purchase', true);
+        if ($unit && (float) $unit->conversion_to_base > 0) return (float) $unit->buy_price / (float) $unit->conversion_to_base;
+        $conversion = (float) ($this->conversion_factor ?: 1);
+        return $conversion > 0 ? (float) $this->buy_price / $conversion : 0.0;
+    }
+
     // Mengambil nilai persediaan seluruh lokasi atau menghitung nilai untuk lokasi tertentu.
     public function inventoryValue(?int $locationId = null): float
     {

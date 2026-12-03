@@ -116,6 +116,9 @@ Route::middleware(['auth', \App\Http\Middleware\EnsurePasswordIsCurrent::class])
         Route::get('products/import/template', [\App\Http\Controllers\MasterData\ProductImportController::class, 'template'])->middleware('permission:master.products')->name('products.import.template');
         Route::post('products/import', [\App\Http\Controllers\MasterData\ProductImportController::class, 'preview'])->middleware('permission:master.products')->name('products.import.preview');
         Route::post('products/import/store', [\App\Http\Controllers\MasterData\ProductImportController::class, 'store'])->middleware('permission:master.products')->name('products.import.store');
+        // Tabel stok minimum banyak barang didaftarkan sebelum rute detail barang.
+        Route::get('products/minimum-stock', [\App\Http\Controllers\MasterData\ProductMinimumStockController::class, 'edit'])->middleware('permission:master.products')->name('products.minimum-stock');
+        Route::put('products/minimum-stock', [\App\Http\Controllers\MasterData\ProductMinimumStockController::class, 'update'])->middleware('permission:master.products')->name('products.minimum-stock.update');
         Route::get('products/{product}/label', [ProductController::class, 'printLabel'])
              ->middleware('permission:master.products')->name('products.label');
         Route::resource('products',   ProductController::class)->middleware('permission:master.products');

@@ -39,10 +39,11 @@ class ProductSupplierSelectionTest extends TestCase
             ->assertSessionHasNoErrors()->assertRedirect(route('master.products.index'));
         $product = Product::firstOrFail();
         $this->assertCount(2, $product->suppliers);
+        // Harga beli dari form diabaikan, jadi barang baru belum punya harga beli untuk supplier mana pun.
         foreach ($suppliers as $supplier) {
             $this->assertTrue($supplier->products()->whereKey($product->id)->exists());
             $this->get(route('purchase.orders.supplier-products', $supplier))->assertOk()
-                ->assertJsonFragment(['id' => $product->id, 'name' => $product->name, 'price' => 12000]);
+                ->assertJsonFragment(['id' => $product->id, 'name' => $product->name, 'price' => 0]);
         }
         $edit = $this->get(route('master.products.edit', $product))->assertOk();
         $document = new \DOMDocument();
@@ -56,6 +57,9 @@ class ProductSupplierSelectionTest extends TestCase
         $suppliers = collect(['Supplier A', 'Supplier B', 'Supplier C'])->map(fn ($name) => Supplier::create(['name' => $name]));
         $this->post(route('master.products.store'), $this->payload)->assertSessionHasNoErrors();
         $product = Product::firstOrFail();
+        // Harga beli terakhir berasal dari penerimaan barang, bukan dari form.
+        $product->update(['buy_price' => 12000]);
+        $product->productUnits()->update(['buy_price' => 12000]);
         $product->suppliers()->attach([
             $suppliers[0]->id => ['buy_price' => 10000],
             $suppliers[1]->id => ['buy_price' => 11000],

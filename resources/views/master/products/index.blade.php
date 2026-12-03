@@ -7,9 +7,15 @@
 @php
     $canImport = auth()->user()->canAccessRoute('master.products.import');
     $canCreate = auth()->user()->canAccessRoute('master.products.create');
+    $canManageMinimumStock = auth()->user()->canAccessRoute('master.products.minimum-stock');
 @endphp
-@if($canImport || $canCreate)
+@if($canImport || $canCreate || $canManageMinimumStock)
 <div class="d-flex flex-wrap gap-2 justify-content-end mb-3 product-list-toolbar">
+    @if($canManageMinimumStock)
+        <a href="{{ route('master.products.minimum-stock', request()->only(['search', 'category_id', 'status'])) }}" class="btn btn-outline-primary btn-sm">
+            <i class="bi bi-sliders me-1"></i> Kelola Stok Minimum
+        </a>
+    @endif
     @if($canImport)
         <a href="{{ route('master.products.import') }}" class="btn btn-outline-success btn-sm">
             <i class="bi bi-file-earmark-excel me-1"></i> Import Excel
@@ -67,7 +73,7 @@
                         <th>Satuan</th>
                         <th class="text-end">Harga Beli</th>
                         <th class="text-end">Harga Jual</th>
-                        <th class="text-center">Jumlah Satuan</th>
+                        <th class="text-end" title="(harga jual − harga beli) ÷ harga beli, pada satuan jual yang sama">Margin</th>
                         <th class="text-end">Total Stok</th>
                         <th width="120" class="text-center">Aksi</th>
                     </tr>
@@ -80,8 +86,12 @@
                         $isLow      = $product->isBelowMinStock();
 
                         $stokDisplay = $product->displayStock($totalStock);
-                        $purchaseUnit = $product->productUnits->firstWhere('is_default_purchase', true);
+                        // Harga beli dan jual ditampilkan pada satuan jual default yang sama agar bisa dibandingkan.
                         $saleUnit = $product->productUnits->firstWhere('is_default_sale', true);
+                        $priceUnitName = $saleUnit?->unit?->name ?? $product->buyUnit->name ?? '';
+                        $sellPrice = (float) ($saleUnit->sell_price ?? $product->sell_price_wholesale);
+                        $buyPrice = round($product->lastBuyBaseCost() * (float) ($saleUnit->conversion_to_base ?? ($product->conversion_factor ?: 1)), 2);
+                        $marginAmount = $sellPrice - $buyPrice;
                     @endphp
                     <tr>
                         <td class="text-muted">{{ $products->firstItem() + $loop->index }}</td>
@@ -99,10 +109,20 @@
                             </span>
                         </td>
                         <td class="text-muted small">{{ $product->productUnits->pluck('unit.name')->filter()->implode(' / ') ?: ($product->buyUnit->name ?? '-') }}</td>
-                        <td class="text-end small">Rp {{ number_format($purchaseUnit->buy_price ?? $product->buy_price, 0, ',', '.') }}</td>
-                        <td class="text-end small">Rp {{ number_format($saleUnit->sell_price ?? $product->sell_price_wholesale, 0, ',', '.') }}</td>
-                        <td class="text-center">
-                            <span class="badge bg-primary bg-opacity-10 text-primary">{{ $product->productUnits->count() }}</span>
+                        <td class="text-end small text-nowrap">
+                            @if($buyPrice > 0)
+                                Rp {{ number_format($buyPrice, 0, ',', '.') }}<span class="text-muted"> /{{ $priceUnitName }}</span>
+                            @else
+                                <span class="text-muted">—</span>
+                            @endif
+                        </td>
+                        <td class="text-end small text-nowrap">Rp {{ number_format($sellPrice, 0, ',', '.') }}<span class="text-muted"> /{{ $priceUnitName }}</span></td>
+                        <td class="text-end small text-nowrap">
+                            @if($buyPrice > 0)
+                                <span class="fw-semibold {{ $marginAmount < 0 ? 'text-danger' : 'text-success' }}">{{ number_format($marginAmount / $buyPrice * 100, 1, ',', '.') }}%</span>
+                            @else
+                                <span class="text-muted">—</span>
+                            @endif
                         </td>
                         <td class="text-end fw-semibold {{ $totalStock <= 0 ? 'text-danger' : ($isLow ? 'text-warning-emphasis' : '') }}">
                             {{ $stokDisplay }}

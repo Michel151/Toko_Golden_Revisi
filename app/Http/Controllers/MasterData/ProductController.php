@@ -12,6 +12,7 @@ use App\Models\Stock;
 use App\Models\Supplier;
 use App\Models\Unit;
 use App\Support\DeletionConstraint;
+use App\Support\ProductLocationGuard;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -117,10 +118,12 @@ class ProductController extends Controller
         $movementCount = (clone $movementQuery)->count();
         $movements = $movementQuery->latest('movement_date')->latest('id')->paginate(25)->withQueryString();
         $movementLocations = $product->productLocations->pluck('location')->filter()->sortBy('name');
+        // Harga barang dari setiap supplier, termurah lebih dulu, untuk membantu memilih supplier saat membuat PO.
+        $supplierPrices = app(\App\Services\PurchasePriceService::class)->supplierComparison($product);
 
         return view('master.products.show', compact(
             'product', 'movements', 'movementLocations',
-            'totalMovementIn', 'totalMovementOut', 'movementCount'
+            'totalMovementIn', 'totalMovementOut', 'movementCount', 'supplierPrices'
         ));
     }
 
@@ -154,13 +157,14 @@ class ProductController extends Controller
         $request->validate($this->rules($product->id));
         $this->validateProductUnitSelection($request);
         $this->applyCalculatedConversions($request);
-        $this->applyCalculatedBuyPrices($request);
         $this->applyMinimumStockConversions($request);
 
         DB::transaction(function () use ($request, $product) {
             // Use the same gate/order as stock writers before checking current history.
             app(\App\Services\MovingAverageCostService::class)->lock();
             $product = Product::lockForUpdate()->findOrFail($product->id);
+            // Hitung setelah barang dikunci agar harga dari penerimaan yang baru masuk tidak tertimpa.
+            $this->applyCalculatedBuyPrices($request, $product);
             if ($request->boolean('is_expirable') !== $product->is_expirable && $product->isExpirySettingLocked()) {
                 throw \Illuminate\Validation\ValidationException::withMessages([
                     'is_expirable' => 'Pengaturan kedaluwarsa tidak dapat diubah karena barang sudah memiliki stok atau riwayat transaksi.',
@@ -238,7 +242,6 @@ class ProductController extends Controller
             'product_units.*.contains_quantity' => 'required|numeric|min:0.0001',
             'product_units.*.contains_unit_index' => 'nullable|integer|min:0',
             'product_units.*.conversion_to_base' => 'nullable|numeric|min:0.0001',
-            'product_units.*.buy_price' => 'nullable|numeric|min:0',
             'product_units.*.sell_price' => 'required|numeric|min:0',
             'base_unit_index' => 'required|integer|min:0',
             'default_purchase_unit_index' => 'required|integer|min:0',
@@ -268,13 +271,22 @@ class ProductController extends Controller
         $product->suppliers()->sync($suppliers);
     }
 
-    // Menyimpan lokasi yang dipilih dan batas minimum stok di masing-masing lokasi.
+    // Menyimpan gudang aktif dan batas minimum stoknya: kotak yang diisi (termasuk 0) berarti aktif,
+    // kotak yang dikosongkan berarti tidak aktif.
     private function syncProductLocations(Product $product, Request $request): void
     {
-        $activeLocationIds = collect($request->input('active_locations', []))
+        $filledLocationIds = collect($request->input('locations', []))
+            ->filter(fn ($quantity) => $quantity !== null && $quantity !== '')
+            ->keys();
+        // active_locations tetap diterima untuk pemanggil lama yang belum mengirim isian per gudang.
+        $activeLocationIds = $filledLocationIds
+            ->merge($request->input('active_locations', []))
             ->map(fn ($locationId) => (int) $locationId)
             ->unique()
             ->values();
+
+        ProductLocationGuard::ensureCanDeactivate($product, $product->productLocations()
+            ->whereNotIn('location_id', $activeLocationIds)->pluck('location_id'), fn ($locationId) => "locations.{$locationId}");
 
         $product->productLocations()
             ->whereNotIn('location_id', $activeLocationIds)
@@ -283,7 +295,7 @@ class ProductController extends Controller
         foreach ($activeLocationIds as $locationId) {
             ProductLocation::updateOrCreate(
                 ['product_id' => $product->id, 'location_id' => $locationId],
-                ['min_stock'  => $request->input("locations.{$locationId}", 0) ?? 0]
+                ['min_stock'  => $request->input("locations.{$locationId}") ?? 0]
             );
 
             Stock::firstOrCreate(
@@ -299,7 +311,6 @@ class ProductController extends Controller
         $request->merge([
             'product_units' => collect($request->input('product_units', []))
                 ->map(function ($unit) {
-                    $unit['buy_price'] = $this->normalizeCurrency($unit['buy_price'] ?? 0);
                     $unit['sell_price'] = $this->normalizeCurrency($unit['sell_price'] ?? 0);
                     $unit['contains_quantity'] = $unit['contains_quantity'] ?? 1;
                     return $unit;
@@ -464,19 +475,15 @@ class ProductController extends Controller
         $request->merge(['product_units' => $units]);
     }
 
-    // Menghitung harga beli setiap satuan dari harga beli utama.
-    private function applyCalculatedBuyPrices(Request $request): void
+    // Harga beli tidak diisi dari form barang; nilainya hanya berasal dari penerimaan barang, opname, atau import.
+    // Isian harga beli yang ikut terkirim diabaikan, lalu harga setiap satuan dihitung dari harga beli tersimpan.
+    private function applyCalculatedBuyPrices(Request $request, ?Product $product = null): void
     {
         $units = $request->product_units;
-        $purchaseIndex = (int) $request->default_purchase_unit_index;
-        $purchasePrice = (float) $units[$purchaseIndex]['buy_price'];
-        $purchaseConversion = (float) $units[$purchaseIndex]['conversion_to_base'];
+        $baseCost = $product ? $product->load('productUnits')->lastBuyBaseCost() : 0.0;
 
         foreach ($units as $index => $unit) {
-            $units[$index]['buy_price'] = round(
-                $purchasePrice * (float) $unit['conversion_to_base'] / $purchaseConversion,
-                2
-            );
+            $units[$index]['buy_price'] = round($baseCost * (float) $unit['conversion_to_base'], 2);
         }
 
         $request->merge(['product_units' => $units]);
@@ -497,10 +504,11 @@ class ProductController extends Controller
 
         $request->merge([
             'min_stock_total' => $toBase((float) ($request->min_stock_total ?? 0), $request->min_stock_total_unit_index),
+            // Kotak gudang yang kosong tetap kosong (null) karena artinya barang tidak aktif di gudang itu.
             'locations' => collect($request->input('locations', []))
                 ->mapWithKeys(fn ($quantity, $locationId) => [
-                    $locationId => $toBase(
-                        (float) ($quantity ?? 0),
+                    $locationId => $quantity === null || $quantity === '' ? null : $toBase(
+                        (float) $quantity,
                         $request->input("location_units.{$locationId}")
                     ),
                 ])
