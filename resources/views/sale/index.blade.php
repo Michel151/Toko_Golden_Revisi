@@ -5,6 +5,8 @@
 <style>
 .sale-list-toolbar { justify-content:space-between; }
 .sale-list-filters { display:flex;flex-wrap:wrap;align-items:end;gap:12px;flex-grow:1; }
+.pickup-badge-button { border:0;cursor:pointer;transition:filter .15s ease, box-shadow .15s ease; }
+.pickup-badge-button:hover, .pickup-badge-button:focus-visible { filter:brightness(.92);box-shadow:0 0 0 .2rem rgba(255,193,7,.35);outline:0; }
 @media(max-width:767px) {
     .app-filter-bar.sale-list-toolbar { display:flex;align-items:stretch; }
     .sale-list-filters { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%; }
@@ -36,6 +38,12 @@
             <option value="cancelled" @selected(request('status') === 'cancelled')>Dibatalkan</option>
             <option value="cancelled_auto" @selected(request('status') === 'cancelled_auto')>Dibatalkan Otomatis</option>
         </select></div>
+        <div class="app-filter-field"><label for="salePickup">Pengambilan</label><select id="salePickup" name="pickup" class="form-select form-select-sm">
+            <option value="">Semua Pengambilan</option>
+            @foreach(\App\Models\Sale::PICKUP_LABELS as $value => $label)
+                <option value="{{ $value }}" @selected(request('pickup') === $value)>{{ $label }}</option>
+            @endforeach
+        </select></div>
         @if(auth()->user()->isOwner())
         <div class="app-filter-field"><label for="saleCashier">Kasir</label><select id="saleCashier" name="cashier_id" class="form-select form-select-sm">
             <option value="">Semua Kasir</option>
@@ -51,7 +59,7 @@
 </div>
 
 {{-- Total yang ditampilkan berasal dari transaksi lunas yang memenuhi filter. --}}
-@if(request()->hasAny(['from','to','payment_method','status']) || (auth()->user()->isOwner() && request()->filled('cashier_id')))
+@if(request()->hasAny(['from','to','payment_method','status','pickup']) || (auth()->user()->isOwner() && request()->filled('cashier_id')))
 <div class="alert alert-info py-2 mb-3">
     Total penjualan periode ini: <strong>Rp {{ number_format($totalAmount, 0, ',', '.') }}</strong>
 </div>
@@ -67,6 +75,7 @@
                     <th>Tanggal / Waktu</th>
                     <th class="text-center">Pembayaran</th>
                     <th>Status</th>
+                    <th>Pengambilan</th>
                     <th class="text-end text-nowrap">Total (Rp)</th>
                     <th>Kasir</th>
                     <th class="text-center">Aksi</th>
@@ -104,6 +113,19 @@
                             } }}
                         </span>
                     </td>
+                    <td>
+                        @if($sale->canBePickedUp() && auth()->user()->canAccessRoute('sale.sales.pickup'))
+                            {{-- Badge ini sekaligus tombol untuk mencatat serah barang titipan tanpa membuka detail. --}}
+                            <form method="POST" action="{{ route('sale.sales.pickup', $sale) }}" class="m-0" data-confirm="Pastikan seluruh barang pada transaksi {{ $sale->sale_number }} sudah diserahkan ke pembeli." data-confirm-title="Tandai Sudah Diambil?" data-confirm-tone="success" data-confirm-label="Tandai Sudah Diambil">
+                                @csrf
+                                <button type="submit" class="badge bg-warning text-dark pickup-badge-button" title="Klik untuk tandai sudah diambil" aria-label="Tandai barang transaksi {{ $sale->sale_number }} sudah diambil">Belum Diambil <i class="bi bi-check2-circle ms-1" aria-hidden="true"></i></button>
+                            </form>
+                        @elseif($sale->pickupStatus())
+                            <span class="badge bg-{{ \App\Models\Sale::PICKUP_COLORS[$sale->pickupStatus()] }}">{{ \App\Models\Sale::PICKUP_LABELS[$sale->pickupStatus()] }}</span>
+                        @else
+                            <span class="text-muted">-</span>
+                        @endif
+                    </td>
                     <td class="text-end text-nowrap fw-medium">{{ number_format($sale->total_amount, 0, ',', '.') }}</td>
                     <td class="text-muted small">{{ $sale->createdBy->name ?? '-' }}</td>
                     <td class="text-center">
@@ -125,7 +147,7 @@
                     </td>
                 </tr>
                 @empty
-                <tr><td colspan="8" class="text-center text-muted py-4">Belum ada transaksi penjualan</td></tr>
+                <tr><td colspan="9" class="text-center text-muted py-4">Belum ada transaksi penjualan</td></tr>
                 @endforelse
             </tbody>
         </table>

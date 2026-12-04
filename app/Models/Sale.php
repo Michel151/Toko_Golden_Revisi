@@ -18,8 +18,13 @@ class Sale extends Model
         'change_amount',
         'status',
         'hold_until',
+        'picked_up_at',
+        'picked_up_by',
         'created_by',
     ];
+
+    public const PICKUP_LABELS = ['picked_up' => 'Sudah Diambil', 'waiting' => 'Belum Diambil'];
+    public const PICKUP_COLORS = ['picked_up' => 'success', 'waiting' => 'warning text-dark'];
 
     protected $casts = [
         'sale_date'     => 'date',
@@ -27,12 +32,41 @@ class Sale extends Model
         'amount_paid'   => 'decimal:2',
         'change_amount' => 'decimal:2',
         'hold_until' => 'datetime',
+        'picked_up_at' => 'datetime',
     ];
 
     // Mengambil pengguna yang membuat transaksi penjualan.
     public function createdBy()
     {
         return $this->belongsTo(User::class, 'created_by');
+    }
+
+    // Mengambil petugas yang menyerahkan barang kepada pembeli.
+    public function pickedUpBy()
+    {
+        return $this->belongsTo(User::class, 'picked_up_by');
+    }
+
+    // Status pengambilan barang; transaksi batal tidak memiliki status karena stoknya sudah dikembalikan.
+    public function pickupStatus(): ?string
+    {
+        if (! in_array($this->status, ['paid', 'pending'], true)) {
+            return null;
+        }
+
+        return $this->picked_up_at ? 'picked_up' : 'waiting';
+    }
+
+    // Barang hanya boleh diserahkan setelah transaksi lunas dan belum pernah diambil.
+    public function canBePickedUp(): bool
+    {
+        return $this->status === 'paid' && ! $this->picked_up_at;
+    }
+
+    // Membatasi query ke transaksi yang barangnya masih menunggu diambil pembeli.
+    public function scopeAwaitingPickup($query)
+    {
+        return $query->whereIn('status', ['paid', 'pending'])->whereNull('picked_up_at');
     }
 
     // Memeriksa apakah pengguna boleh mengakses transaksi ini berdasarkan kepemilikan kasir.

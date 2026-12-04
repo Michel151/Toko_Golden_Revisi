@@ -31,6 +31,11 @@
                 <table class="table table-sm table-borderless mb-0">
                     <tr><td class="text-muted">Pelanggan</td><td>{{ $sale->customer_name ?? 'Umum' }}</td></tr>
                     <tr><td class="text-muted">Status</td><td><span class="badge bg-{{ match($sale->status) { 'paid' => 'success', 'pending' => 'warning text-dark', default => 'secondary' } }}">{{ match($sale->status) { 'paid' => 'Lunas', 'pending' => 'Menunggu Pembayaran', 'cancelled_auto' => 'Dibatalkan Otomatis', default => 'Dibatalkan' } }}</span></td></tr>
+                    @if($sale->pickupStatus())
+                        <tr><td class="text-muted">Pengambilan</td><td><span class="badge bg-{{ \App\Models\Sale::PICKUP_COLORS[$sale->pickupStatus()] }}">{{ \App\Models\Sale::PICKUP_LABELS[$sale->pickupStatus()] }}</span>
+                            @if($sale->picked_up_at)<div class="small text-muted mt-1">{{ $sale->picked_up_at->format('d/m/Y H:i') }} WIB · {{ $sale->pickedUpBy->name ?? '-' }}</div>@endif
+                        </td></tr>
+                    @endif
                     @if($sale->status === 'pending')
                         <tr><td class="text-muted">Batas Bayar</td><td>{{ $sale->hold_until->format('d/m/Y H:i') }} WIB</td></tr>
                     @endif
@@ -41,6 +46,13 @@
                     <tr><td class="text-muted">Kembalian</td><td>Rp {{ number_format($sale->change_amount, 0, ',', '.') }}</td></tr>
                     <tr><td class="text-muted">Kasir</td><td>{{ $sale->createdBy->name ?? '-' }}</td></tr>
                 </table>
+                @if($sale->canBePickedUp() && auth()->user()->canAccessRoute('sale.sales.pickup'))
+                    {{-- Barang titipan diserahkan ke pembeli; stok tidak berubah karena sudah dikurangi saat transaksi disimpan. --}}
+                    <form method="POST" action="{{ route('sale.sales.pickup', $sale) }}" class="mt-3" data-confirm="Pastikan seluruh barang pada transaksi {{ $sale->sale_number }} sudah diserahkan ke pembeli." data-confirm-title="Tandai Sudah Diambil?" data-confirm-tone="success" data-confirm-label="Tandai Sudah Diambil">
+                        @csrf
+                        <button class="btn btn-success btn-sm w-100"><i class="bi bi-box-arrow-right me-1"></i>Tandai Sudah Diambil</button>
+                    </form>
+                @endif
                 @if($sale->status === 'pending')
                     {{-- Form ini melunasi transaksi pending; stok sudah dikurangi saat transaksi dibuat. --}}
                     @if(auth()->user()->canAccessRoute('sale.sales.complete')) <form method="POST" action="{{ route('sale.sales.complete', $sale) }}" class="mt-3" id="completePaymentForm" data-confirm="Pastikan pembayaran sudah diterima. Selesaikan transaksi ini?" data-confirm-title="Selesaikan Pembayaran?" data-confirm-tone="success" data-confirm-label="Selesaikan Pembayaran">
@@ -53,6 +65,13 @@
                         <label class="form-label small fw-semibold">Jumlah Bayar</label>
                         <div class="input-group input-group-sm mb-2"><span class="input-group-text">Rp</span><input type="text" name="amount_paid" id="completeAmountPaid" class="form-control js-currency-input" value="{{ old('amount_paid') }}" placeholder="Masukkan jumlah yang diterima" inputmode="numeric" autocomplete="off" required></div>
                         @error('amount_paid')<div class="text-danger small mb-2">{{ $message }}</div>@enderror
+                        <label class="form-label small fw-semibold">Pengambilan Barang</label>
+                        <div class="btn-group btn-group-sm w-100 mb-2" role="group" aria-label="Pengambilan barang">
+                            <input type="radio" class="btn-check" name="pickup" id="completePickupNow" value="now" @checked(old('pickup', 'now') === 'now')>
+                            <label class="btn btn-outline-secondary" for="completePickupNow">Langsung Diambil</label>
+                            <input type="radio" class="btn-check" name="pickup" id="completePickupLater" value="later" @checked(old('pickup') === 'later')>
+                            <label class="btn btn-outline-secondary" for="completePickupLater">Diambil Nanti</label>
+                        </div>
                         <div class="form-check mb-2">
                             <input class="form-check-input" type="checkbox" name="payment_confirmed" value="1" id="paymentConfirmed" required>
                             <label class="form-check-label small" for="paymentConfirmed">Pembayaran sudah diterima dari pelanggan</label>

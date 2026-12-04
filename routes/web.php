@@ -167,6 +167,7 @@ Route::middleware(['auth', \App\Http\Middleware\EnsurePasswordIsCurrent::class])
         Route::get('stock-snapshot', [SaleController::class, 'stockSnapshot'])->name('stock.data');
         Route::post('sales/{sale}/complete', [SaleController::class, 'complete'])->name('sales.complete');
         Route::post('sales/{sale}/cancel', [SaleController::class, 'cancel'])->name('sales.cancel');
+        Route::post('sales/{sale}/pickup', [SaleController::class, 'pickup'])->name('sales.pickup');
         Route::resource('sales', SaleController::class);
         Route::get('sales/{sale}/print', [SaleController::class, 'printNota'])
              ->name('sales.print');

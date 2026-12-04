@@ -74,7 +74,7 @@ class AccessPermissions
             $action = match ($suffix) {
                 'index', 'show', 'pdf', 'excel', 'print', 'label', 'movements', 'proof' => 'view',
                 'create', 'store', 'supplier-products', 'order-items', 'availability' => 'create',
-                'edit', 'update', 'complete', 'minimum-stock', 'minimum-stock.update' => 'edit',
+                'edit', 'update', 'complete', 'pickup', 'minimum-stock', 'minimum-stock.update' => 'edit',
                 'approve', 'reject' => 'approve',
                 'dispatch' => 'dispatch',
                 'confirm' => 'confirm',

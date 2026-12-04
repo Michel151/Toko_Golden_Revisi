@@ -77,6 +77,7 @@
 .pos-checkout .mb-3 { margin-bottom:.7rem !important; }
 .pos-checkout .btn-group .btn { font-size:.8rem; padding:.5rem .3rem; white-space:normal; }
 .cart-empty { padding:2rem 1rem; text-align:center; color:var(--app-muted); }
+.expiry-preview { margin-top:.15rem; font-size:.75rem; line-height:1.3; color:#6b7280; }
 .stock-warning { grid-column:1 / -1; color:#a12622; background:#fff2f0; border-left:3px solid #c03932; padding:.4rem .6rem; font-size:.8rem; }
 .item-block.has-stock-error { background:#fff9f8; }
 .stock-overview { padding:.55rem .75rem; background:#fff2f0; color:#a12622; border-bottom:1px solid #edcbc7; font-size:.82rem; }
@@ -220,6 +221,17 @@
                         <label class="btn btn-outline-success" for="salePaid">Bayar Sekarang</label>
                         <input type="radio" class="btn-check" name="sale_status" id="salePending" value="pending" @checked(old('sale_status', $editing ? 'pending' : 'paid') === 'pending')>
                         <label class="btn btn-outline-warning" for="salePending">Menunggu Pembayaran</label>
+                    </div>
+                    <div id="pickupChoice">
+                        <label class="form-label small fw-semibold">Pengambilan Barang</label>
+                        <div class="btn-group btn-group-sm w-100 mb-3" role="group" aria-label="Pengambilan barang">
+                            {{-- Barang yang dititip tetap mengurangi stok, hanya serah terimanya yang dicatat belakangan. --}}
+                            <input type="radio" class="btn-check" name="pickup" id="pickupNow" value="now" @checked(old('pickup', 'now') === 'now')>
+                            <label class="btn btn-outline-secondary" for="pickupNow">Langsung Diambil</label>
+                            <input type="radio" class="btn-check" name="pickup" id="pickupLater" value="later" @checked(old('pickup') === 'later')>
+                            <label class="btn btn-outline-secondary" for="pickupLater">Diambil Nanti</label>
+                        </div>
+                        <div class="small text-muted mb-3 mt-n2" id="pickupLaterNotice" @if(old('pickup') !== 'later') hidden @endif>Barang dititip di toko. Tandai sudah diambil dari detail transaksi saat pembeli mengambilnya.</div>
                     </div>
                     <div class="small text-muted mb-3" id="pendingNotice" hidden>Stok langsung berkurang. Jika belum dibayar pukul 18.00 WIB, transaksi dibatalkan otomatis dan stok dikembalikan.</div>
                     <label class="form-label small fw-semibold">Jumlah Bayar <span class="text-danger">*</span></label>
@@ -387,6 +399,9 @@ function updateSaleStatus() {
     const pending = pendingInput ? pendingInput.checked : true;
     const amount = document.getElementById('amountPaid');
     document.getElementById('pendingNotice').hidden = !pending;
+    // Transaksi yang belum dibayar selalu belum diambil, jadi pilihan pengambilan hanya untuk pembayaran langsung.
+    document.getElementById('pickupChoice').hidden = pending;
+    document.querySelectorAll('input[name="pickup"]').forEach(input => { input.disabled = pending; });
     amount.readOnly = pending;
     document.getElementById('exactPayment').disabled = pending;
     if (pending) amount.value = '0';
@@ -399,11 +414,15 @@ function updateSaleStatus() {
     updateTotal();
 }
 document.querySelectorAll('input[name="sale_status"]').forEach(input => input.addEventListener('change', updateSaleStatus));
+document.querySelectorAll('input[name="pickup"]').forEach(input => input.addEventListener('change', () => {
+    document.getElementById('pickupLaterNotice').hidden = !document.getElementById('pickupLater').checked;
+}));
 document.getElementById('transactionConfirmed').addEventListener('change', updateSaveState);
 // Mengaktifkan tombol simpan hanya jika total, pembayaran, konfirmasi, dan stok sudah sesuai.
 function updateSaveState() {
     // Validasi stok memakai total kebutuhan semua baris agar produk yang sama tidak memakai stok berlebih.
     const stockValid = validateCartStock();
+    renderExpiryPreviews();
     const pendingInput = document.getElementById('salePending');
     const pending = pendingInput ? pendingInput.checked : true;
     const total = [...document.querySelectorAll('.item-subtotal')]
@@ -420,6 +439,70 @@ function rowStockSources(row) {
     return [...row.querySelectorAll('input[name*="[sources]"][name$="[location_id]"]:not(:disabled)')].map(input => {
         const qty = row.querySelector(`input[name="${input.name.replace('[location_id]', '[quantity]')}"]:not(:disabled)`);
         return { locationId: String(input.value), quantity: Number(qty?.value || 0) };
+    });
+}
+
+// Mengubah tanggal YYYY-MM-DD menjadi dd/mm/yyyy.
+function formatExpiryDate(date) {
+    return String(date).split('-').reverse().join('/');
+}
+// Tanggal kedaluwarsa terdekat dari stok layak jual sebuah barang.
+function nearestExpiry(product) {
+    if (!product?.is_expirable) return null;
+    return (product.stocks || []).flatMap(stock => stock.batches || [])
+        .filter(batch => batch.expired_date && Number(batch.quantity) > 0)
+        .map(batch => batch.expired_date).sort()[0] || null;
+}
+function nearestExpiryText(product) {
+    const date = nearestExpiry(product);
+    return date ? ` · Exp terdekat ${formatExpiryDate(date)}` : '';
+}
+
+// Menampilkan tanggal kedaluwarsa barang yang akan diambil setiap baris sesuai FEFO,
+// sama dengan urutan pengurangan stok saat disimpan.
+// Baris diproses berurutan sehingga barang yang sama di beberapa baris memakai batch berikutnya.
+function renderExpiryPreviews() {
+    const entries = [...document.querySelectorAll('#itemsContainer .item-block')].map(row => {
+        const product = products.find(p => p.id == row.querySelector('.product-select').value);
+        const unit = product ? selectedProductUnit(row, product) : null;
+        return { row, product, unit, sources: rowStockSources(row), conversion: Number(unit?.conversion_to_base || 0) };
+    });
+    const pools = new Map();
+    const pool = (product, locationId) => {
+        const poolKey = `${product.id}:${locationId}`;
+        if (!pools.has(poolKey)) {
+            const stock = product.stocks.find(s => s.location_id == locationId);
+            pools.set(poolKey, (stock?.batches || []).map(batch => ({ ...batch, quantity: Number(batch.quantity) })));
+        }
+        return pools.get(poolKey);
+    };
+    entries.forEach(({ row, product, unit, sources, conversion }) => {
+        const preview = row.querySelector('.expiry-preview');
+        if (!preview) return;
+        // Jumlah per tanggal kedaluwarsa; batch dengan tanggal sama (dari lokasi berbeda) digabung.
+        const byDate = new Map();
+        if (product?.is_expirable && unit && conversion > 0) {
+            sources.filter(source => source.quantity > 0).forEach(source => {
+                let need = source.quantity * conversion;
+                for (const batch of pool(product, source.locationId)) {
+                    if (need <= 0.000001) break;
+                    const used = Math.min(batch.quantity, need);
+                    if (used <= 0) continue;
+                    batch.quantity -= used;
+                    need -= used;
+                    const date = batch.expired_date || '';
+                    byDate.set(date, (byDate.get(date) || 0) + used);
+                }
+            });
+        }
+        // Urutkan sesuai FEFO: tanggal terdekat dulu, tanpa tanggal paling akhir.
+        const dates = [...byDate.keys()].sort((a, b) => (a === '') - (b === '') || a.localeCompare(b));
+        const label = date => date ? formatExpiryDate(date) : 'Tanpa tanggal';
+        const text = dates.length === 1
+            ? `Exp ${label(dates[0])}`
+            : dates.map(date => `${label(date)} (${formatStok(byDate.get(date), product)})`).join(', ');
+        preview.textContent = dates.length ? (dates.length === 1 ? text : `Exp ${text}`) : '';
+        preview.classList.toggle('d-none', !dates.length);
     });
 }
 
@@ -549,7 +632,7 @@ function confirmSaleSubmission() {
             : 'Pastikan pembayaran sudah diterima. Simpan transaksi ini?');
 
     const details = [['Total Transaksi', 'Rp ' + document.getElementById('grandTotal').value]];
-    if (!pending) details.push(['Jumlah Bayar', 'Rp ' + document.getElementById('amountPaid').value], ['Kembalian', 'Rp ' + document.getElementById('changeAmount').value]);
+    if (!pending) details.push(['Jumlah Bayar', 'Rp ' + document.getElementById('amountPaid').value], ['Kembalian', 'Rp ' + document.getElementById('changeAmount').value], ['Pengambilan', document.getElementById('pickupLater').checked ? 'Diambil Nanti' : 'Langsung Diambil']);
     return appDialog.confirm({ title: @json($editing) ? 'Simpan Perubahan?' : (pending ? 'Simpan Transaksi Menunggu Pembayaran?' : 'Simpan Transaksi?'), text: message, confirmText: @json($editing) ? 'Simpan Perubahan' : 'Simpan Transaksi', details });
 }
 document.getElementById('saleForm').addEventListener('invalid', event => {
@@ -855,6 +938,7 @@ function addItem(reveal = true) {
                     </div>
                     <div class="product-results d-none"></div>
                 </div>
+                <div class="expiry-preview d-none" aria-live="polite"></div>
                 <select name="items[${idx}][product_id]" class="d-none product-select" tabindex="-1" aria-hidden="true">
                     <option value="">-- Pilih Barang --</option>
                     ${buildProductOptions()}
@@ -974,7 +1058,7 @@ function bindItemEvents(div, idx) {
         productResults.innerHTML = matches.map(product => `
             <button type="button" class="product-result" data-product-id="${escapeHtml(product.id)}">
                 <span class="product-result-name">${escapeHtml(product.name)}</span>
-                <span class="product-result-meta">${product.barcode ? `Barcode: ${escapeHtml(product.barcode)}` : 'Tanpa barcode'}</span>
+                <span class="product-result-meta">${product.barcode ? `Barcode: ${escapeHtml(product.barcode)}` : 'Tanpa barcode'}${escapeHtml(nearestExpiryText(product))}</span>
             </button>
         `).join('');
     }
@@ -1222,6 +1306,7 @@ function renderCatalogProducts() {
                         <span class="badge bg-light text-secondary border text-wrap text-start mw-100">${escapeHtml(product.category_name || 'Tanpa Kategori')}</span>
                     </div>
                     <div class="small text-muted mb-2">${product.barcode ? `Barcode: ${escapeHtml(product.barcode)}` : 'Tanpa barcode'}</div>
+                    ${nearestExpiry(product) ? `<div class="small text-muted mb-2">Exp terdekat ${escapeHtml(formatExpiryDate(nearestExpiry(product)))}</div>` : ''}
                     <div class="d-flex justify-content-between align-items-end">
                         <div class="small"><span class="text-muted">Harga grosir</span><br><strong>Rp ${formatNumber(product.sell_price_wholesale)}</strong></div>
                         <span class="small text-success catalog-stock" data-stock-product-id="${escapeHtml(product.id)}">Stok: ${escapeHtml(formatStok(stock, product))}</span>
@@ -1365,7 +1450,7 @@ document.getElementById('barcodeScanner').addEventListener('input', function() {
                 data-product-id="${escapeHtml(product.id)}">
                 <span class="product-result-name">${escapeHtml(product.name)}</span>
                 <span class="product-result-meta">
-                    ${escapeHtml(product.barcode || '-')} · ${escapeHtml(unit?.unit_name || '')} · Rp ${formatNumber(unit?.sell_price ?? product.sell_price_wholesale)}
+                    ${escapeHtml(product.barcode || '-')} · ${escapeHtml(unit?.unit_name || '')} · Rp ${formatNumber(unit?.sell_price ?? product.sell_price_wholesale)}${escapeHtml(nearestExpiryText(product))}
                 </span>
             </button>
         `;

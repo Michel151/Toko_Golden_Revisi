@@ -52,6 +52,11 @@ class SaleController extends Controller
         if ($request->filled('status')) {
             $query->where('status', $request->status);
         }
+        if ($request->input('pickup') === 'waiting') {
+            $query->awaitingPickup();
+        } elseif ($request->input('pickup') === 'picked_up') {
+            $query->whereNotNull('picked_up_at');
+        }
 
         $totalAmount = (clone $query)->paid()->sum('total_amount');
         $sales = $query->latest()->latest('id')->paginate(25)->withQueryString()->appends(['from'=>$from ?? '', 'to'=>$to ?? '']);
@@ -108,6 +113,7 @@ class SaleController extends Controller
                         'location_id' => $s->location_id,
                         'location_name' => $s->location->name,
                         'quantity' => (float) $quantity,
+                        'batches' => $p->is_expirable ? $this->sellableBatchPreview($p->stockBatches, $s->location_id) : [],
                     ];
                 })->values()->toArray(),
             ];
@@ -127,6 +133,7 @@ class SaleController extends Controller
 
         $request->validate([
             'sale_status' => 'required|in:paid,pending',
+            'pickup' => 'sometimes|required|in:now,later',
             'draft_id' => 'nullable|uuid',
             'draft_version' => 'required_with:draft_id|nullable|integer|min:0',
             'transaction_confirmed' => 'accepted',
@@ -196,6 +203,7 @@ class SaleController extends Controller
                     'status' => $pending ? 'pending' : 'paid',
                     'hold_until' => $pending ? $holdUntil->format('Y-m-d H:i:s') : null,
                     'created_by' => auth()->id(),
+                    ...($pending ? [] : $this->pickupAttributes($request, $jakartaNow)),
                 ]);
 
                 foreach ($request->items as $itemData) {
@@ -292,6 +300,7 @@ class SaleController extends Controller
             'payment_method' => 'required|in:tunai,transfer',
             'amount_paid' => 'required|numeric|min:1',
             'payment_confirmed' => 'accepted',
+            'pickup' => 'sometimes|required|in:now,later',
         ], [
             'amount_paid.required' => 'Jumlah bayar wajib diisi.',
             'amount_paid.min' => 'Jumlah bayar harus lebih dari 0.',
@@ -324,6 +333,7 @@ class SaleController extends Controller
                 'amount_paid' => $request->amount_paid,
                 'change_amount' => (float) $request->amount_paid - (float) $locked->total_amount,
                 'hold_until' => null,
+                ...$this->pickupAttributes($request),
             ]);
 
             return 'paid';
@@ -357,9 +367,30 @@ class SaleController extends Controller
     public function show(Sale $sale)
     {
         $this->ensureSaleIsAccessible($sale);
-        $sale->load(['createdBy', 'items.product.buyUnit', 'items.product.retailUnit', 'items.productUnit.unit', 'items.sources.location', 'items.sources.stockBatch']);
+        $sale->load(['createdBy', 'pickedUpBy', 'items.product.buyUnit', 'items.product.retailUnit', 'items.productUnit.unit', 'items.sources.location', 'items.sources.stockBatch']);
 
         return view('sale.show', compact('sale'));
+    }
+
+    // Mencatat bahwa barang pada transaksi lunas sudah diserahkan ke pembeli; stok tidak berubah karena sudah dikurangi saat transaksi disimpan.
+    public function pickup(Sale $sale)
+    {
+        $this->ensureSaleIsAccessible($sale);
+        $marked = DB::transaction(function () use ($sale) {
+            $locked = Sale::whereKey($sale->id)->lockForUpdate()->firstOrFail();
+            if (! $locked->canBePickedUp()) {
+                return false;
+            }
+            $locked->update(['picked_up_at' => now('Asia/Jakarta')->format('Y-m-d H:i:s'), 'picked_up_by' => auth()->id()]);
+
+            return true;
+        });
+
+        if (! $marked) {
+            return back()->with('error', 'Barang hanya bisa ditandai diambil pada transaksi lunas yang belum diambil.');
+        }
+
+        return back()->with('success', "Barang pada transaksi {$sale->sale_number} ditandai sudah diambil.");
     }
 
     // Menampilkan nota lunas sebagai halaman cetak popup atau dokumen PDF.
@@ -387,7 +418,7 @@ class SaleController extends Controller
         $products = Product::select('id', 'is_expirable')->with([
             'stocks' => fn ($query) => $query->select('product_id', 'location_id', 'quantity'),
             'stockBatches' => fn ($query) => $query->sellable()
-                ->select('product_id', 'location_id', 'quantity_remaining'),
+                ->select('id', 'product_id', 'location_id', 'received_date', 'expired_date', 'quantity_remaining'),
         ])->get();
 
         return response()->json([
@@ -398,9 +429,55 @@ class SaleController extends Controller
                     'quantity' => $product->is_expirable
                         ? (float) $product->stockBatches->where('location_id', $stock->location_id)->sum('quantity_remaining')
                         : (float) $stock->quantity,
+                    'batches' => $product->is_expirable ? $this->sellableBatchPreview($product->stockBatches, $stock->location_id) : [],
                 ])->values(),
             ])->values(),
         ])->header('Cache-Control', 'no-store, private');
+    }
+
+    // Menyusun batch layak jual satu lokasi sesuai urutan FEFO (kedaluwarsa terdekat lebih dulu, tanpa tanggal paling akhir),
+    // sama dengan urutan pengurangan stok di StockService, agar kasir tahu barang mana yang harus diambil.
+    private function sellableBatchPreview($batches, int $locationId): array
+    {
+        return $batches->where('location_id', $locationId)
+            ->filter(fn ($batch) => (float) $batch->quantity_remaining > 0 && (! $batch->expired_date || $batch->expired_date->gte(today())))
+            ->sortBy(fn ($batch) => [$batch->expired_date ? 0 : 1, $batch->expired_date?->toDateString() ?? '', $batch->received_date?->toDateString() ?? '', $batch->id])
+            ->map(fn ($batch) => [
+                'id' => $batch->id,
+                'expired_date' => $batch->expired_date?->toDateString(),
+                'quantity' => (float) $batch->quantity_remaining,
+            ])->values()->all();
+    }
+
+    // Saat mengedit transaksi pending, batch yang sudah dipakai transaksi itu dihitung kembali sebagai tersedia.
+    private function creditOwnBatches(array $productsJson, Sale $sale): array
+    {
+        foreach ($sale->items as $item) {
+            foreach ($item->sources as $source) {
+                $batch = $source->stockBatch;
+                if (! $batch || ($batch->expired_date && $batch->expired_date->lt(today()))) continue;
+                foreach ($productsJson as &$product) {
+                    if ((int) $product['id'] !== (int) $item->product_id) continue;
+                    foreach ($product['stocks'] as &$stock) {
+                        if ((int) $stock['location_id'] !== (int) $source->location_id) continue;
+                        $index = collect($stock['batches'])->search(fn ($entry) => (int) $entry['id'] === (int) $batch->id);
+                        if ($index === false) {
+                            $stock['batches'][] = ['id' => $batch->id, 'expired_date' => $batch->expired_date?->toDateString(), 'quantity' => 0.0, 'received_date' => $batch->received_date?->toDateString()];
+                            $index = array_key_last($stock['batches']);
+                        }
+                        $stock['batches'][$index]['quantity'] += (float) $source->base_quantity;
+                        $stock['batches'] = collect($stock['batches'])
+                            ->sortBy(fn ($entry) => [$entry['expired_date'] ? 0 : 1, $entry['expired_date'] ?? '', $entry['id']])
+                            ->map(fn ($entry) => ['id' => $entry['id'], 'expired_date' => $entry['expired_date'], 'quantity' => $entry['quantity']])
+                            ->values()->all();
+                    }
+                    unset($stock);
+                }
+                unset($product);
+            }
+        }
+
+        return $productsJson;
     }
 
     // Mengirim data satu barang beserta satuan, harga, dan stoknya dalam bentuk JSON.
@@ -436,6 +513,7 @@ class SaleController extends Controller
                     'location_id' => $s->location_id,
                     'location_name' => $s->location->name,
                     'quantity' => $quantity,
+                    'batches' => $product->is_expirable ? $this->sellableBatchPreview($product->stockBatches, $s->location_id) : [],
                 ];
             }),
         ]);
@@ -456,7 +534,7 @@ class SaleController extends Controller
                 ->with('error', 'Batas pukul 18.00 WIB sudah lewat. Transaksi dibatalkan otomatis dan stok dikembalikan.');
         }
 
-        $sale->load(['items.sources']);
+        $sale->load(['items.sources.stockBatch']);
         // Menggabungkan sumber dari lokasi yang sama untuk mengisi kembali pembagian stok pada form.
         $initialItems = $sale->items->map(fn ($item) => [
             'product_id' => $item->product_id,
@@ -472,6 +550,7 @@ class SaleController extends Controller
         ])->values()->all();
 
         $formData = $this->create()->getData();
+        $formData['productsJson'] = $this->creditOwnBatches($formData['productsJson'], $sale);
 
         return view('sale.form', array_merge($formData, compact('sale', 'initialItems')));
     }
@@ -484,6 +563,7 @@ class SaleController extends Controller
         $settlePayment = $request->input('sale_status', 'pending') === 'paid';
         $request->validate([
             'sale_status' => 'sometimes|required|in:pending,paid',
+            'pickup' => 'sometimes|required|in:now,later',
             'amount_paid' => $settlePayment ? 'required|numeric|min:1' : 'nullable|numeric|min:0',
             'draft_id' => 'nullable|uuid',
             'draft_version' => 'required_with:draft_id|nullable|integer|min:0',
@@ -556,6 +636,7 @@ class SaleController extends Controller
                         'amount_paid' => $request->amount_paid,
                         'change_amount' => (float) $request->amount_paid - $totalAmount,
                         'hold_until' => null,
+                        ...$this->pickupAttributes($request),
                     ]);
 
                     return 'paid';
@@ -584,6 +665,16 @@ class SaleController extends Controller
     public function destroy(Sale $sale)
     {
         return back()->with('error', 'Transaksi penjualan tidak bisa dihapus.');
+    }
+
+    // Menyiapkan waktu dan petugas serah barang jika pembeli langsung membawa barangnya.
+    private function pickupAttributes(Request $request, ?\DateTimeInterface $at = null): array
+    {
+        if ($request->input('pickup', 'now') === 'later') {
+            return ['picked_up_at' => null, 'picked_up_by' => null];
+        }
+
+        return ['picked_up_at' => ($at ?? now('Asia/Jakarta'))->format('Y-m-d H:i:s'), 'picked_up_by' => auth()->id()];
     }
 
     // Memastikan kasir hanya mengakses transaksi yang dibuatnya sendiri.

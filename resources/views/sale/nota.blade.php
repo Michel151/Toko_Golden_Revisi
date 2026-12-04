@@ -123,6 +123,11 @@
     <tr><td>Kembalian</td><td class="right">Rp {{ number_format($sale->change_amount, 0, ',', '.') }}</td></tr>
 </table>
 <div class="divider"></div>
+@if(! $sale->picked_up_at)
+{{-- Barang titipan: pembeli menunjukkan nota ini saat mengambil barang. --}}
+<div class="center bold" style="margin-top:6px">BARANG BELUM DIAMBIL</div>
+<div class="center">Bawa nota ini saat mengambil barang</div>
+@endif
 <div class="center" style="margin-top:8px">Terima kasih atas kunjungan Anda!</div>
 </body>
 </html>
