@@ -6,7 +6,9 @@ use Illuminate\Database\Eloquent\Model;
 
 class StockTransferItem extends Model
 {
-    protected $fillable = ['product_id', 'product_unit_id', 'quantity', 'expiry_details'];
+    protected $fillable = ['product_id', 'product_unit_id', 'quantity', 'expiry_details', 'batch_selection'];
+
+    public const BATCH_SELECTION_LABELS = ['fefo' => 'FEFO', 'manual' => 'Dipilih manual'];
 
     // Jumlah disimpan dalam satuan dasar; rincian batch dibaca sebagai array.
     protected $casts = ['quantity' => 'decimal:4', 'expiry_details' => 'array'];

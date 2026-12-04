@@ -54,7 +54,10 @@
                     <td>{{ $item->productUnit?->unit?->name ?? $item->product->buyUnit->name }}</td>
                     <td class="text-end">{{ $item->product->displayStock((float)$item->quantity) }}</td>
                     <td>
-                        {{-- Menampilkan tanggal kedaluwarsa dan jumlah yang dipindahkan dari setiap batch. --}}
+                        {{-- Menampilkan cara batch dipilih, lalu tanggal kedaluwarsa dan jumlah yang dipindahkan dari setiap batch. --}}
+                        @if($item->batch_selection)
+                        <span class="badge {{ $item->batch_selection === 'manual' ? 'bg-info-subtle text-info-emphasis' : 'bg-success-subtle text-success-emphasis' }} mb-1">{{ \App\Models\StockTransferItem::BATCH_SELECTION_LABELS[$item->batch_selection] ?? $item->batch_selection }}</span>
+                        @endif
                         @forelse($item->expiry_details ?? [] as $detail)
                         <div class="small text-muted mb-1">
                             <span class="badge bg-light text-secondary">

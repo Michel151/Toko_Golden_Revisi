@@ -35,7 +35,7 @@ function itemProblem(item) {
     if (quantity * Number(unit.conversion_to_base) > available + 0.00001) {
         return `Stok asal kurang. Tersedia ${formatStok(available, product)}.`;
     }
-    return '';
+    return batchProblem(item, product);
 }
 
 // Mengaktifkan tombol Simpan jika lokasi sudah benar, ada barang, dan tidak ada masalah stok.
@@ -97,9 +97,13 @@ async function refreshSource(locationId) {
                 else product.stocks.push({ ...row, location_id: Number(locationId) });
             }
         }
+        // Batch pilihan manual hanya berlaku untuk lokasi asal semula, jadi kembali ke FEFO saat lokasi diganti.
+        const sourceChanged = String(locationId) !== String(acceptedSource);
+        const resetBatches = sourceChanged && transferItems.some(isManualBatch);
+        if (sourceChanged) transferItems.forEach(item => { delete item.batches; });
         fromLocation.value = acceptedSource = String(locationId);
         stockError = '';
-        sourceNotice = transferItems.length ? 'Stok seluruh barang sudah diperiksa ulang. Jumlah dan satuan tetap dipertahankan.' : '';
+        sourceNotice = transferItems.length ? 'Stok seluruh barang sudah diperiksa ulang. Jumlah dan satuan tetap dipertahankan.' + (resetBatches ? ' Pilihan batch dikembalikan ke FEFO.' : '') : '';
         updateDestinationOptions();
         updateSourceProducts();
         updateStockInfo(); renderTransferItems();
@@ -147,6 +151,226 @@ function formatStok(rawQty, product) {
             : `${whole} ${product.unit_name_buy}`;
     }
     return `${rawQty.toFixed(2)} ${product.unit_name_buy}`;
+}
+
+// Mengubah tanggal YYYY-MM-DD menjadi dd/mm/yyyy.
+function formatExpiryDate(date) {
+    if (!date) return 'Tanpa tanggal';
+    const [year, month, day] = String(date).split('-');
+    return `${day}/${month}/${year}`;
+}
+
+// Mengambil batch layak transfer di lokasi asal, sudah urut FEFO dari server.
+function batchesAt(product) {
+    const stock = product.stocks.find(s => String(s.location_id) === String(acceptedSource));
+    return product.is_expirable && stock && Array.isArray(stock.batches) ? stock.batches : [];
+}
+
+// Menghitung kebutuhan transfer dalam satuan dasar, atau NaN jika jumlah/satuan belum valid.
+function requiredBaseQuantity(item, product) {
+    const unit = product.product_units.find(u => u.id == item.product_unit_id);
+    const quantity = Number(item.quantity);
+    return unit && Number.isFinite(quantity) && quantity > 0 ? quantity * Number(unit.conversion_to_base) : NaN;
+}
+
+// Petugas memilih batch sendiri jika rincian memiliki daftar batch.
+function isManualBatch(item) {
+    return Array.isArray(item.batches) && item.batches.length > 0;
+}
+
+// Mengambil satuan transfer pada rincian beserta konversinya ke satuan dasar.
+function transferUnit(item, product) {
+    return product.product_units.find(u => u.id == item.product_unit_id) || null;
+}
+
+// Menghitung berapa satuan transfer utuh yang bisa diambil dari satu batch.
+function batchCapacity(batch, unit) {
+    const conversion = Number(unit?.conversion_to_base || 1);
+    return Math.floor(Number(batch.quantity) / conversion + 0.000001);
+}
+
+// Mengambil jumlah batch pilihan petugas (dalam satuan transfer) untuk satu batch.
+function selectedBatchQuantity(item, batchId) {
+    const row = (item.batches || []).find(batch => String(batch.stock_batch_id) === String(batchId));
+    return row ? Number(row.quantity) || 0 : 0;
+}
+
+// Mengisi jumlah batch pilihan petugas (dalam satuan transfer).
+function setBatchQuantity(item, batchId, quantity) {
+    const row = item.batches.find(batch => String(batch.stock_batch_id) === String(batchId));
+    if (row) row.quantity = quantity;
+    else item.batches.push({ stock_batch_id: Number(batchId), quantity });
+}
+
+// Membagi kebutuhan dasar ke batch sesuai FEFO, sama seperti pemindahan stok di server.
+function fefoAllocation(batches, need) {
+    let remaining = Number.isFinite(need) ? need : 0;
+    return batches.map(batch => {
+        const quantity = Math.max(0, Math.min(Number(batch.quantity), remaining));
+        remaining -= quantity;
+        return { batch, quantity };
+    });
+}
+
+// Membuat isian awal pilihan batch dalam satuan transfer utuh sesuai urutan FEFO.
+function fefoBatchSelection(item, product) {
+    const unit = transferUnit(item, product);
+    let remaining = Math.max(0, Math.floor(Number(item.quantity) || 0));
+    return batchesAt(product).map(batch => {
+        const quantity = Math.min(batchCapacity(batch, unit), remaining);
+        remaining -= quantity;
+        return { stock_batch_id: batch.id, quantity };
+    });
+}
+
+// Menyesuaikan pilihan batch saat jumlah transfer berubah: tambahan diambil dari batch yang sudah dipilih lalu batch FEFO berikutnya,
+// pengurangan diambil dari batch dengan kedaluwarsa paling jauh lebih dulu.
+function rebalanceBatchSelection(item, product) {
+    const target = Number(item.quantity);
+    if (!isManualBatch(item) || !Number.isInteger(target) || target < 0) return;
+    const unit = transferUnit(item, product);
+    const batches = batchesAt(product);
+    let difference = target - batches.reduce((sum, batch) => sum + selectedBatchQuantity(item, batch.id), 0);
+    if (difference > 0) {
+        const chosen = batches.filter(batch => selectedBatchQuantity(item, batch.id) > 0);
+        const others = batches.filter(batch => selectedBatchQuantity(item, batch.id) <= 0);
+        for (const batch of [...chosen, ...others]) {
+            if (difference <= 0) break;
+            const current = selectedBatchQuantity(item, batch.id);
+            const added = Math.max(0, Math.min(batchCapacity(batch, unit) - current, difference));
+            if (added > 0) { setBatchQuantity(item, batch.id, current + added); difference -= added; }
+        }
+    } else if (difference < 0) {
+        for (const batch of [...batches].reverse()) {
+            if (difference >= 0) break;
+            const current = selectedBatchQuantity(item, batch.id);
+            const removed = Math.min(current, -difference);
+            if (removed > 0) { setBatchQuantity(item, batch.id, current - removed); difference += removed; }
+        }
+    }
+}
+
+// Menentukan batch yang akan dipindahkan dalam satuan dasar: pilihan manual atau FEFO.
+function itemAllocation(item, product) {
+    const batches = batchesAt(product);
+    const conversion = Number(transferUnit(item, product)?.conversion_to_base || 1);
+    return isManualBatch(item)
+        ? batches.map(batch => ({ batch, quantity: selectedBatchQuantity(item, batch.id) * conversion }))
+        : fefoAllocation(batches, requiredBaseQuantity(item, product));
+}
+
+// Menyusun teks singkat batch yang dipindahkan, misalnya "Exp 20/12/2026 (4 Pcs), 01/03/2027 (1 Pcs)".
+function expiryPreviewText(item, product) {
+    const used = itemAllocation(item, product).filter(entry => entry.quantity > 0.00001);
+    if (!used.length) return '';
+    if (used.length === 1) return `Exp ${formatExpiryDate(used[0].batch.expired_date)}`;
+    return 'Exp ' + used.map(entry => `${formatExpiryDate(entry.batch.expired_date)} (${formatStok(entry.quantity, product)})`).join(', ');
+}
+
+// Mengingatkan jika pilihan manual melewati batch yang lebih dekat kedaluwarsa (tidak melarang).
+function skippedNearerBatch(item, product) {
+    if (!isManualBatch(item)) return '';
+    const unit = transferUnit(item, product);
+    const batches = batchesAt(product);
+    const expiryKey = batch => batch.expired_date || '9999-12-31';
+    const used = batches.filter(batch => selectedBatchQuantity(item, batch.id) > 0);
+    if (!used.length) return '';
+    const latestUsed = used.map(expiryKey).sort().pop();
+    // Batch dianggap terlewat jika masih bisa diambil minimal satu satuan transfer utuh.
+    const skipped = batches.find(batch => expiryKey(batch) < latestUsed && batchCapacity(batch, unit) - selectedBatchQuantity(item, batch.id) > 0);
+    if (!skipped) return '';
+    const origin = fromLocation.selectedOptions[0]?.textContent || 'lokasi asal';
+    return `Masih ada batch Exp ${formatExpiryDate(skipped.expired_date)} di ${origin} yang lebih dekat kedaluwarsa dan belum dipindahkan.`;
+}
+
+// Menulis jumlah dalam satuan transfer beserta konversinya, misalnya "50 Botol (1 Dus 2 Botol)".
+function unitQuantityText(quantity, unit, product) {
+    const plain = `${numberFormat.format(quantity)} ${unit?.name || ''}`.trim();
+    if (!unit || !Number.isFinite(quantity)) return plain;
+    const converted = formatStok(quantity * Number(unit.conversion_to_base || 1), product);
+    return converted === plain ? plain : `${plain} (${converted})`;
+}
+
+// Menyusun status total batch: cukup satu angka jika sudah pas, atau selisihnya jika kurang/lebih.
+function batchTotalStatus(item, product) {
+    const unit = transferUnit(item, product);
+    const chosen = batchesAt(product).reduce((sum, batch) => sum + selectedBatchQuantity(item, batch.id), 0);
+    const need = Number(item.quantity);
+    if (!Number.isFinite(need)) return { text: `Dipilih ${unitQuantityText(chosen, unit, product)}`, matched: false };
+    if (Math.abs(chosen - need) < 0.0001) return { text: `✓ ${unitQuantityText(chosen, unit, product)}`, matched: true };
+    const difference = `${numberFormat.format(Math.abs(need - chosen))} ${unit?.name || ''}`.trim();
+    return { text: `Dipilih ${unitQuantityText(chosen, unit, product)}, ${chosen < need ? 'kurang' : 'lebih'} ${difference}`, matched: false };
+}
+
+// Memeriksa pilihan batch manual terhadap stok batch dan jumlah transfer.
+function batchProblem(item, product) {
+    if (!isManualBatch(item)) return '';
+    const unit = transferUnit(item, product);
+    if (!unit) return '';
+    const batches = batchesAt(product);
+    const missing = item.batches.some(row => Number(row.quantity) > 0 && !batches.some(batch => String(batch.id) === String(row.stock_batch_id)));
+    if (missing) return 'Batch pilihan sudah tidak tersedia. Klik "Kembali ke FEFO" lalu pilih ulang.';
+    const baseUnit = [...product.product_units].sort((a, b) => a.conversion_to_base - b.conversion_to_base)[0];
+    for (const batch of batches) {
+        const quantity = selectedBatchQuantity(item, batch.id);
+        if (quantity < 0 || !Number.isInteger(quantity)) return `Jumlah batch harus bilangan bulat ${unit.name}.`;
+        const capacity = batchCapacity(batch, unit);
+        if (quantity > capacity) {
+            return Number(unit.conversion_to_base) > 1 && baseUnit && baseUnit.id !== unit.id
+                ? `Batch Exp ${formatExpiryDate(batch.expired_date)} hanya cukup untuk ${capacity} ${unit.name}. Pakai satuan ${baseUnit.name} untuk mengambil sisanya.`
+                : `Batch Exp ${formatExpiryDate(batch.expired_date)} hanya tersedia ${capacity} ${unit.name}.`;
+        }
+    }
+    const need = Number(item.quantity);
+    const total = batches.reduce((sum, batch) => sum + selectedBatchQuantity(item, batch.id), 0);
+    if (Number.isFinite(need) && total !== need) {
+        return `Total batch dipilih ${unitQuantityText(total, unit, product)}, harus ${unitQuantityText(need, unit, product)}.`;
+    }
+    return '';
+}
+
+// Memperbarui teks kedaluwarsa, peringatan, isian, dan total batch tanpa membuat ulang baris agar fokus input tetap.
+function renderExpiryInfo() {
+    document.querySelectorAll('#transferItems tr[data-index]').forEach(row => {
+        const item = transferItems[Number(row.dataset.index)];
+        const product = products.find(p => p.id == item?.product_id);
+        const preview = row.querySelector('[data-expiry-preview]');
+        if (!product || !preview) return;
+        const text = expiryPreviewText(item, product);
+        preview.textContent = text;
+        preview.classList.toggle('d-none', !text);
+        const warning = row.querySelector('[data-expiry-warning]');
+        const warningText = skippedNearerBatch(item, product);
+        warning.textContent = warningText;
+        warning.classList.toggle('d-none', !warningText);
+        const picker = document.querySelector(`#transferItems [data-batch-index="${row.dataset.index}"]`);
+        if (!picker) return;
+        picker.querySelectorAll('.batch-quantity').forEach(input => {
+            if (input !== document.activeElement) input.value = selectedBatchQuantity(item, input.dataset.batchId);
+        });
+        const status = batchTotalStatus(item, product);
+        const total = picker.querySelector('[data-batch-total]');
+        total.textContent = status.text;
+        total.className = status.matched ? 'text-success fw-semibold' : 'text-danger fw-semibold';
+    });
+}
+
+// Menampilkan daftar batch di lokasi asal dengan isian jumlah yang diambil dalam satuan transfer.
+function batchPickerRow(item, product, index) {
+    const unit = transferUnit(item, product);
+    const rows = batchesAt(product).map((batch, position) => `<tr>
+        <td>${escapeHtml(formatExpiryDate(batch.expired_date))}<input type="hidden" name="items[${index}][batches][${position}][stock_batch_id]" value="${escapeHtml(batch.id)}"></td>
+        <td class="text-end">${escapeHtml(formatStok(Number(batch.quantity), product))}</td>
+        <td style="width:170px"><div class="input-group input-group-sm">
+            <input type="number" class="form-control batch-quantity" data-batch-id="${escapeHtml(batch.id)}" name="items[${index}][batches][${position}][quantity]" value="${escapeHtml(selectedBatchQuantity(item, batch.id))}" min="0" max="${escapeHtml(batchCapacity(batch, unit))}" step="1" aria-label="Jumlah diambil dari batch kedaluwarsa ${escapeHtml(formatExpiryDate(batch.expired_date))}">
+            <span class="input-group-text">${escapeHtml(unit?.name || '')}</span></div></td>
+    </tr>`).join('');
+    return `<tr class="transfer-batch-row" data-batch-index="${index}"><td colspan="5">
+        <div class="transfer-batch-picker">
+            <div class="d-flex flex-wrap justify-content-between gap-2 mb-2 small"><span class="fw-semibold">Pilih batch ${escapeHtml(product.name)}</span><span class="text-muted" data-batch-total></span></div>
+            <table class="table table-sm mb-0"><thead><tr><th>Kedaluwarsa</th><th class="text-end">Tersedia</th><th>Ambil</th></tr></thead><tbody>${rows}</tbody></table>
+        </div>
+    </td></tr>`;
 }
 
 // Mengambil jumlah stok yang ditampilkan pada pilihan barang.
@@ -478,6 +702,7 @@ function validateTransferRows() {
         const input = row.querySelector('.item-quantity');
         if (input) input.setCustomValidity(problem);
     });
+    renderExpiryInfo();
     updateTransferState();
 }
 
@@ -490,13 +715,18 @@ function renderTransferItems() {
         const available = stockAt(product);
         const unit = product.product_units.find(u => u.id == item.product_unit_id);
         const max = acceptedSource ? `max="${Number((available / Number(unit?.conversion_to_base || 1)).toFixed(4))}"` : '';
+        const manual = isManualBatch(item);
+        // Barang berkedaluwarsa menampilkan batch yang akan dipindahkan dan tautan untuk memilih batch sendiri.
+        const expiry = batchesAt(product).length ? `<div class="transfer-expiry-preview d-none" data-expiry-preview></div>
+            <div class="small text-warning-emphasis fw-normal d-none" data-expiry-warning></div>
+            <button type="button" class="btn btn-link btn-sm p-0 fw-normal toggle-batch">${manual ? 'Kembali ke FEFO' : 'Pilih batch'}</button>` : '';
         return `<tr data-index="${index}">
-            <td class="fw-semibold">${escapeHtml(product.name)}<input type="hidden" name="items[${index}][product_id]" value="${escapeHtml(product.id)}"><div class="small text-danger fw-normal" data-item-problem></div></td>
+            <td class="fw-semibold">${escapeHtml(product.name)}<input type="hidden" name="items[${index}][product_id]" value="${escapeHtml(product.id)}">${expiry}<div class="small text-danger fw-normal" data-item-problem></div></td>
             <td class="small">${acceptedSource ? escapeHtml(formatStok(available, product)) : '-'}</td>
             <td><input aria-label="Jumlah ${escapeHtml(product.name)}" type="number" class="form-control item-quantity" name="items[${index}][quantity]" value="${escapeHtml(item.quantity)}" min="1" step="1" ${max} required></td>
             <td><select aria-label="Satuan ${escapeHtml(product.name)}" class="form-select item-unit" name="items[${index}][product_unit_id]" required>${!unit ? '<option value="">Pilih satuan</option>' : ''}${product.product_units.map(u => `<option value="${escapeHtml(u.id)}" ${u.id == item.product_unit_id ? 'selected' : ''}>${escapeHtml(u.name)}</option>`).join('')}</select></td>
             <td>${remove}</td>
-        </tr>`;
+        </tr>${manual && batchesAt(product).length ? batchPickerRow(item, product, index) : ''}`;
     }).join('');
     document.getElementById('transferItemsEmpty').classList.toggle('d-none', transferItems.length > 0);
     validateTransferRows();
@@ -539,20 +769,45 @@ function addTransferItem() {
 
 document.getElementById('addTransferItem').addEventListener('click', addTransferItem);
 document.getElementById('transferItems').addEventListener('input', event => {
+    const batchRow = event.target.closest('[data-batch-index]');
+    if (batchRow && event.target.classList.contains('batch-quantity')) {
+        // Mengubah isian batch hanya mengatur pembagian; jumlah transfer tidak ikut berubah.
+        setBatchQuantity(transferItems[Number(batchRow.dataset.batchIndex)], event.target.dataset.batchId, event.target.value);
+        validateTransferRows();
+        return;
+    }
     const row = event.target.closest('[data-index]');
     if (row && event.target.classList.contains('item-quantity')) {
-        transferItems[row.dataset.index].quantity = event.target.value;
+        const item = transferItems[row.dataset.index];
+        item.quantity = event.target.value;
+        // Pilihan batch manual otomatis menyesuaikan jumlah transfer yang baru.
+        const product = products.find(p => p.id == item.product_id);
+        if (product) rebalanceBatchSelection(item, product);
         validateTransferRows();
     }
 });
 document.getElementById('transferItems').addEventListener('change', event => {
     const row = event.target.closest('[data-index]');
     if (row && event.target.classList.contains('item-unit')) {
-        transferItems[row.dataset.index].product_unit_id = event.target.value;
+        const item = transferItems[row.dataset.index];
+        item.product_unit_id = event.target.value;
+        // Isian batch memakai satuan transfer, jadi dihitung ulang sesuai FEFO saat satuan diganti.
+        const product = products.find(p => p.id == item.product_id);
+        if (product && isManualBatch(item)) item.batches = fefoBatchSelection(item, product);
         renderTransferItems();
     }
 });
 document.getElementById('transferItems').addEventListener('click', event => {
+    const toggle = event.target.closest('.toggle-batch');
+    if (toggle) {
+        // Membuka pilihan batch dengan isian awal sesuai FEFO, atau kembali ke FEFO otomatis.
+        const item = transferItems[Number(toggle.closest('[data-index]').dataset.index)];
+        const product = products.find(p => p.id == item.product_id);
+        if (isManualBatch(item)) delete item.batches;
+        else item.batches = fefoBatchSelection(item, product);
+        renderTransferItems();
+        return;
+    }
     const button = event.target.closest('.remove-item');
     if (!button) return;
     transferItems.splice(Number(button.closest('[data-index]').dataset.index), 1);

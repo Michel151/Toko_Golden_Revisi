@@ -113,7 +113,7 @@ class SaleController extends Controller
                         'location_id' => $s->location_id,
                         'location_name' => $s->location->name,
                         'quantity' => (float) $quantity,
-                        'batches' => $p->is_expirable ? $this->sellableBatchPreview($p->stockBatches, $s->location_id) : [],
+                        'batches' => $p->is_expirable ? $p->sellableBatchPreview($s->location_id) : [],
                     ];
                 })->values()->toArray(),
             ];
@@ -429,24 +429,10 @@ class SaleController extends Controller
                     'quantity' => $product->is_expirable
                         ? (float) $product->stockBatches->where('location_id', $stock->location_id)->sum('quantity_remaining')
                         : (float) $stock->quantity,
-                    'batches' => $product->is_expirable ? $this->sellableBatchPreview($product->stockBatches, $stock->location_id) : [],
+                    'batches' => $product->is_expirable ? $product->sellableBatchPreview($stock->location_id) : [],
                 ])->values(),
             ])->values(),
         ])->header('Cache-Control', 'no-store, private');
-    }
-
-    // Menyusun batch layak jual satu lokasi sesuai urutan FEFO (kedaluwarsa terdekat lebih dulu, tanpa tanggal paling akhir),
-    // sama dengan urutan pengurangan stok di StockService, agar kasir tahu barang mana yang harus diambil.
-    private function sellableBatchPreview($batches, int $locationId): array
-    {
-        return $batches->where('location_id', $locationId)
-            ->filter(fn ($batch) => (float) $batch->quantity_remaining > 0 && (! $batch->expired_date || $batch->expired_date->gte(today())))
-            ->sortBy(fn ($batch) => [$batch->expired_date ? 0 : 1, $batch->expired_date?->toDateString() ?? '', $batch->received_date?->toDateString() ?? '', $batch->id])
-            ->map(fn ($batch) => [
-                'id' => $batch->id,
-                'expired_date' => $batch->expired_date?->toDateString(),
-                'quantity' => (float) $batch->quantity_remaining,
-            ])->values()->all();
     }
 
     // Saat mengedit transaksi pending, batch yang sudah dipakai transaksi itu dihitung kembali sebagai tersedia.
@@ -513,7 +499,7 @@ class SaleController extends Controller
                     'location_id' => $s->location_id,
                     'location_name' => $s->location->name,
                     'quantity' => $quantity,
-                    'batches' => $product->is_expirable ? $this->sellableBatchPreview($product->stockBatches, $s->location_id) : [],
+                    'batches' => $product->is_expirable ? $product->sellableBatchPreview($s->location_id) : [],
                 ];
             }),
         ]);

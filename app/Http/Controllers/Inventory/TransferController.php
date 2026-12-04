@@ -102,6 +102,7 @@ class TransferController extends Controller
                         'location_id' => $s->location_id,
                         'quantity'    => (float) $s->quantity,
                         'sellable_quantity' => (float) $sellableQuantity,
+                        'batches' => $p->is_expirable ? $p->sellableBatchPreview($s->location_id) : [],
                     ];
                 })->values()->toArray(),
             ];
@@ -118,6 +119,9 @@ class TransferController extends Controller
             'items.*.product_id' => 'required|integer|distinct|exists:products,id,is_active,1',
             'items.*.quantity' => 'required|numeric|min:0.01',
             'items.*.product_unit_id' => 'required|integer|exists:product_units,id',
+            'items.*.batches' => 'nullable|array|max:100',
+            'items.*.batches.*.stock_batch_id' => 'required|integer|distinct',
+            'items.*.batches.*.quantity' => 'required|numeric|min:0',
             'items.*.from_location_id' => 'prohibited',
             'items.*.to_location_id' => 'prohibited',
             'from_location_id' => 'required|exists:locations,id',
@@ -128,6 +132,7 @@ class TransferController extends Controller
             'to_location_id.different' => 'Lokasi tujuan harus berbeda dari lokasi asal.',
             'items.required' => 'Tambahkan minimal satu barang untuk ditransfer.',
             'items.*.product_id.distinct' => 'Barang yang sama hanya boleh ditambahkan satu kali.',
+            'items.*.batches.*.stock_batch_id.distinct' => 'Batch yang sama hanya boleh dipilih satu kali.',
             'items.*.from_location_id.prohibited' => 'Semua barang harus memakai lokasi asal pada informasi transfer.',
             'items.*.to_location_id.prohibited' => 'Semua barang harus memakai lokasi tujuan pada informasi transfer.',
         ]);
@@ -167,14 +172,20 @@ class TransferController extends Controller
                 $unit = $product->productUnits->firstWhere('id', (int) $item['product_unit_id']);
                 // Mengubah jumlah pilihan pengguna menjadi satuan dasar sebelum memindahkan stok.
                 $quantity = (float) $item['quantity'] * (float) $unit->conversion_to_base;
+                // Batch pilihan petugas diisi dalam satuan transfer lalu diubah ke satuan dasar; jika kosong, sistem memakai urutan FEFO.
+                $batchSelection = $product->is_expirable
+                    ? collect($item['batches'] ?? [])->filter(fn ($batch) => (float) $batch['quantity'] > 0)
+                        ->mapWithKeys(fn ($batch) => [(int) $batch['stock_batch_id'] => (float) $batch['quantity'] * (float) $unit->conversion_to_base])->all()
+                    : [];
                 $transferItem = $transfer->items()->create([
                     'product_id' => $product->id,
                     'product_unit_id' => $unit->id,
                     'quantity' => $quantity,
+                    'batch_selection' => $product->is_expirable ? ($batchSelection ? 'manual' : 'fefo') : null,
                 ]);
                 // Memindahkan stok dan menyimpan rincian batch yang digunakan jika barang berkedaluwarsa.
                 try {
-                    $expiryDetails = $this->stockService->transferStock($product, $from, $to, $quantity, $transfer, $transfer->transfer_date, $transfer->transfer_number);
+                    $expiryDetails = $this->stockService->transferStock($product, $from, $to, $quantity, $transfer, $transfer->transfer_date, $transfer->transfer_number, $batchSelection);
                     $transferItem->update(['expiry_details' => $expiryDetails]);
                 } catch (\Exception $exception) {
                     // Meneruskan kesalahan database atau menampilkan pesan kegagalan pada jumlah barang.
@@ -203,7 +214,8 @@ class TransferController extends Controller
             'from_location_id' => (int) $data['from_location_id'],
             'products' => $products->map(function ($product) use ($data) {
                 $availability = $product->stockAvailability((int) $data['from_location_id']);
-                return ['id'=>$product->id, 'quantity'=>$availability['physical'], 'sellable_quantity'=>$availability['sellable']];
+                return ['id'=>$product->id, 'quantity'=>$availability['physical'], 'sellable_quantity'=>$availability['sellable'],
+                    'batches'=>$product->is_expirable ? $product->sellableBatchPreview((int) $data['from_location_id']) : []];
             })->values(),
         ])->header('Cache-Control', 'no-store, private');
     }

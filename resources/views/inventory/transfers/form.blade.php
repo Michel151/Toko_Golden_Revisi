@@ -18,6 +18,10 @@
 .transfer-catalog-product { height:100%; border:1px solid #e2e6ed; border-radius:8px; background:#fff; padding:.85rem; text-align:left; transition:.15s ease; }
 .transfer-catalog-product:hover { border-color:#0d6efd; box-shadow:0 4px 14px rgba(13,110,253,.12); transform:translateY(-1px); }
 .transfer-catalog-product .product-name { color:#172039; font-weight:700; }
+.transfer-expiry-preview { margin-top:.15rem; font-size:.75rem; line-height:1.3; color:#6b7280; font-weight:400; }
+.transfer-batch-row > td { background:#f8faf9; border-top:0; }
+.transfer-batch-picker { max-width:560px; }
+.transfer-batch-picker .table { background:#fff; }
 </style>
 @endpush
 

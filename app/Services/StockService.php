@@ -178,9 +178,10 @@ class StockService
     }
 
     // Mengurangi stok asal, menambah stok tujuan, dan mencatat kedua mutasinya.
-    public function transferStock(Product $product, Location $from, Location $to, float $quantity, ?Model $reference = null, $movementDate = null, ?string $referenceNumber = null): array
+    // $batchSelection berisi [stock_batch_id => jumlah dasar] jika petugas memilih batch sendiri; kosong berarti FEFO.
+    public function transferStock(Product $product, Location $from, Location $to, float $quantity, ?Model $reference = null, $movementDate = null, ?string $referenceNumber = null, array $batchSelection = []): array
     {
-        return DB::transaction(function () use ($product, $from, $to, $quantity, $reference, $movementDate, $referenceNumber) {
+        return DB::transaction(function () use ($product, $from, $to, $quantity, $reference, $movementDate, $referenceNumber, $batchSelection) {
             // Mengunci pengaturan biaya dan menyiapkan saldo biaya sebelum perubahan stok.
             $this->costs->lock();
             $this->costs->prepare($product);
@@ -198,7 +199,7 @@ class StockService
 
             // Jika barang memiliki batch kedaluwarsa, pindahkan batch layak jual dari asal ke tujuan.
             $expiryDetails = $product->is_expirable
-                ? $this->transferBatches($product, $from, $to, $quantity, $movementDate) : [];
+                ? $this->transferBatches($product, $from, $to, $quantity, $movementDate, $batchSelection) : [];
 
             $stockFrom->quantity = $stockFrom->quantity - $quantity;
             $stockFrom->save();
@@ -380,15 +381,17 @@ class StockService
     }
 
     // Memindahkan batch layak dengan urutan kedaluwarsa terdekat dan mengembalikan rinciannya.
-    private function transferBatches(Product $product, Location $from, Location $to, float $quantity, $movementDate): array
+    private function transferBatches(Product $product, Location $from, Location $to, float $quantity, $movementDate, array $batchSelection = []): array
     {
         $remaining = $quantity;
         $details = [];
+        $batchSelection = array_filter($batchSelection, fn ($amount) => (float) $amount > 0.00001);
 
         // batch tanpa tanggal ditempatkan setelah batch bertanggal.
         $batches = StockBatch::where('product_id', $product->id)
             ->where('location_id', $from->id)
             ->sellable()
+            ->when($batchSelection, fn ($query) => $query->whereIn('id', array_keys($batchSelection)))
             ->lockForUpdate()
             ->orderByRaw('expired_date IS NULL')
             ->orderBy('expired_date')
@@ -396,14 +399,31 @@ class StockService
             ->orderBy('id')
             ->get();
 
+        // Pilihan manual harus memakai batch layak transfer di lokasi asal dengan total sama dengan jumlah transfer.
+        if ($batchSelection) {
+            if ($batches->count() !== count($batchSelection)) {
+                throw new \Exception("Batch pilihan untuk {$product->name} sudah tidak tersedia atau kedaluwarsa di {$from->name}. Muat ulang form transfer.");
+            }
+            if (abs(array_sum(array_map('floatval', $batchSelection)) - $quantity) > 0.0001) {
+                throw new \Exception("Total batch pilihan untuk {$product->name} harus sama dengan jumlah transfer.");
+            }
+        }
+
         foreach ($batches as $batch) {
             if ($remaining <= 0.00001) {
                 break;
             }
 
             $available = (float) $batch->quantity_remaining;
-            // Mengambil paling banyak sejumlah isi batch atau kebutuhan yang masih tersisa.
-            $used = min($available, $remaining);
+            if ($batchSelection) {
+                $requested = (float) $batchSelection[$batch->id];
+                if ($requested > $available + 0.00001) {
+                    $expiry = $batch->expired_date?->format('d/m/Y') ?? 'tanpa tanggal';
+                    throw new \Exception("Stok batch kedaluwarsa {$expiry} untuk {$product->name} tidak mencukupi. Muat ulang form transfer.");
+                }
+            }
+            // Mengambil paling banyak sejumlah isi batch atau kebutuhan yang masih tersisa; pilihan manual memakai jumlah dari petugas.
+            $used = $batchSelection ? min((float) $batchSelection[$batch->id], $available) : min($available, $remaining);
             $batch->quantity_remaining = $available - $used;
             $batch->save();
 

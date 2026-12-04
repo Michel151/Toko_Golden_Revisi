@@ -197,6 +197,20 @@ class Product extends Model
         return compact('physical', 'sellable', 'expired');
     }
 
+    // Menyusun batch layak jual satu lokasi sesuai urutan FEFO (kedaluwarsa terdekat lebih dulu, tanpa tanggal paling akhir),
+    // sama dengan urutan pengurangan stok di StockService, untuk ditampilkan di kasir dan transfer stok.
+    public function sellableBatchPreview(int $locationId): array
+    {
+        return $this->stockBatches->where('location_id', $locationId)
+            ->filter(fn ($batch) => (float) $batch->quantity_remaining > 0 && (! $batch->expired_date || $batch->expired_date->gte(today())))
+            ->sortBy(fn ($batch) => [$batch->expired_date ? 0 : 1, $batch->expired_date?->toDateString() ?? '', $batch->received_date?->toDateString() ?? '', $batch->id])
+            ->map(fn ($batch) => [
+                'id' => $batch->id,
+                'expired_date' => $batch->expired_date?->toDateString(),
+                'quantity' => (float) $batch->quantity_remaining,
+            ])->values()->all();
+    }
+
     // Menghitung jumlah stok barang di semua lokasi.
     public function totalStock(): float
     {
