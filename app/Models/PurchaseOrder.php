@@ -45,6 +45,7 @@ class PurchaseOrder extends Model
     {
         return in_array($this->status, ['draft', 'pending'], true) && !$this->root_purchase_order_id
             && !$this->receipts()->exists() && !$this->replacementOrders()->exists()
+            && !$this->payments()->active()->exists()
             && !$this->items()->where(fn ($q) => $q->where('quantity_received', '>', 0)->orWhere('quantity_reserved', '>', 0))->exists();
     }
 
@@ -130,5 +131,57 @@ class PurchaseOrder extends Model
         return (float) $this->items->sum(fn($item) =>
             $item->quantity_ordered * $item->buy_price
         );
+    }
+
+    public const PAYMENT_STATUS_LABELS = ['unpaid'=>'Belum Dibayar', 'partial'=>'Dibayar Sebagian', 'paid'=>'Lunas'];
+    public const PAYMENT_STATUS_COLORS = ['unpaid'=>'danger', 'partial'=>'warning', 'paid'=>'success'];
+    // Status PO yang sudah menjadi tagihan supplier (draf dan PO batal tidak bisa dibayar).
+    public const PAYABLE_STATUSES = ['pending', 'partial', 'completed', 'closed'];
+
+    // Mengambil seluruh pembayaran PO, termasuk yang dibatalkan.
+    public function payments() { return $this->hasMany(PurchasePayment::class); }
+
+    // Menghitung tagihan supplier: nilai PO terkonfirmasi. Jika sisa pesanan ditutup,
+    // hanya barang yang benar-benar diterima yang ditagih. PO pengganti retur tidak menambah tagihan.
+    public function billAmount(): float
+    {
+        if ($this->root_purchase_order_id || ! in_array($this->status, self::PAYABLE_STATUSES, true)) return 0;
+        $total = $this->items->sum(fn ($item) => ($this->status === 'closed'
+            ? min((float) $item->quantity_received, (float) $item->quantity_ordered)
+            : (float) $item->quantity_ordered) * (float) $item->buy_price);
+
+        return round($total, 2);
+    }
+
+    // Menjumlahkan pembayaran yang tidak dibatalkan; memakai hasil withSum jika sudah dimuat.
+    public function paidAmount(): float
+    {
+        if (array_key_exists('paid_total', $this->attributes)) return round((float) $this->attributes['paid_total'], 2);
+        if ($this->relationLoaded('payments')) return round((float) $this->payments->whereNull('voided_at')->sum('amount'), 2);
+
+        return round((float) $this->payments()->active()->sum('amount'), 2);
+    }
+
+    // Sisa tagihan yang belum dibayar.
+    public function outstandingAmount(): float
+    {
+        return max(0, round($this->billAmount() - $this->paidAmount(), 2));
+    }
+
+    // Status bayar dihitung otomatis; null berarti PO belum/tidak menjadi tagihan.
+    public function paymentStatus(): ?string
+    {
+        $bill = $this->billAmount();
+        if ($bill <= 0) return null;
+        $paid = $this->paidAmount();
+        if ($paid <= 0) return 'unpaid';
+
+        return $paid + 0.005 >= $bill ? 'paid' : 'partial';
+    }
+
+    // Memeriksa apakah PO masih bisa dibayar.
+    public function canReceivePayment(): bool
+    {
+        return $this->outstandingAmount() > 0;
     }
 }

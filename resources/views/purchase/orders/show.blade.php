@@ -172,6 +172,56 @@
     </div>
 </div>
 @endif
+{{-- Menampilkan tagihan PO, pembayaran yang sudah dicatat, dan sisa yang belum dibayar. --}}
+@if(auth()->user()->canAccessRoute('purchase.payments.index') && $order->billAmount() > 0)
+@php
+    $paymentStatus = $order->paymentStatus();
+    $canCancelPayment = auth()->user()->canAccessRoute('purchase.payments.cancel');
+@endphp
+<div class="card table-card mt-3" id="po-payments">
+    <div class="card-header bg-white border-0 py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div>
+            <h6 class="fw-bold mb-1"><i class="bi bi-credit-card me-2 text-primary"></i>Pembayaran <span class="badge bg-{{ \App\Models\PurchaseOrder::PAYMENT_STATUS_COLORS[$paymentStatus] }} ms-1">{{ \App\Models\PurchaseOrder::PAYMENT_STATUS_LABELS[$paymentStatus] }}</span></h6>
+            <small class="text-muted">{{ $order->status === 'closed' ? 'Sisa pesanan ditutup, jadi tagihan hanya untuk barang yang sudah diterima.' : 'Tagihan mengikuti nilai PO yang sudah dikonfirmasi.' }}</small>
+        </div>
+        @if($order->canReceivePayment() && auth()->user()->canAccessRoute('purchase.payments.create'))
+        <a href="{{ route('purchase.payments.create',['purchase_order_id'=>$order->id,'from'=>'order']) }}" class="btn btn-sm btn-primary"><i class="bi bi-cash-coin me-1"></i>Catat Pembayaran</a>
+        @endif
+    </div>
+    <div class="card-body pt-0">
+        <div class="row text-center g-2">
+            <div class="col"><div class="text-muted small">Total Tagihan</div><div class="fw-bold">Rp {{ number_format($order->billAmount(),0,',','.') }}</div></div>
+            <div class="col"><div class="text-muted small">Sudah Dibayar</div><div class="fw-bold text-success">Rp {{ number_format($order->paidAmount(),0,',','.') }}</div></div>
+            <div class="col"><div class="text-muted small">Sisa</div><div class="fw-bold {{ $order->outstandingAmount() > 0 ? 'text-danger' : 'text-success' }}">Rp {{ number_format($order->outstandingAmount(),0,',','.') }}</div></div>
+        </div>
+    </div>
+    @if($order->payments->isNotEmpty())
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead><tr><th>Tanggal</th><th>No. Pembayaran</th><th>Metode</th><th class="text-end">Nominal</th><th>Dicatat Oleh</th><th class="text-end">Aksi</th></tr></thead>
+            <tbody>
+                @foreach($order->payments as $payment)
+                <tr class="{{ $payment->isVoided() ? 'text-muted' : '' }}">
+                    <td>{{ $payment->payment_date->format('d/m/Y') }}</td>
+                    <td><span class="font-monospace">{{ $payment->payment_number }}</span>@if($payment->isVoided()) <span class="badge bg-secondary">Dibatalkan</span><div class="small text-break">Alasan: {{ $payment->void_reason }}</div>@endif @if($payment->notes)<div class="small text-muted text-break">{{ $payment->notes }}</div>@endif</td>
+                    <td>{{ $payment->method_label }}</td>
+                    <td class="text-end fw-semibold {{ $payment->isVoided() ? 'text-decoration-line-through' : '' }}">Rp {{ number_format($payment->amount,0,',','.') }}</td>
+                    <td class="small">{{ $payment->createdBy->name ?? '-' }}</td>
+                    <td class="text-end text-nowrap">
+                        @if($payment->proof_path)<a href="{{ route('purchase.payments.proof',$payment) }}" class="btn btn-sm btn-outline-primary py-0" title="Unduh bukti pembayaran"><i class="bi bi-paperclip"></i></a>@endif
+                        @if(!$payment->isVoided() && $canCancelPayment)
+                        <button type="button" class="btn btn-sm btn-outline-danger py-0 js-cancel-payment" data-action="{{ route('purchase.payments.cancel',$payment) }}" data-number="{{ $payment->payment_number }}" title="Batalkan pembayaran"><i class="bi bi-x-circle"></i></button>
+                        @endif
+                    </td>
+                </tr>
+                @endforeach
+            </tbody>
+        </table>
+    </div>
+    @endif
+</div>
+@if($canCancelPayment)@include('purchase.payments.cancel-modal')@endif
+@endif
 <section class="bg-white p-3 mt-3 border-bottom">
 <h6 class="fw-bold">Tindak Lanjut Penerimaan</h6>
 {{-- Menampilkan PO asal, masalah yang belum selesai, dan pesanan penggantinya. --}}

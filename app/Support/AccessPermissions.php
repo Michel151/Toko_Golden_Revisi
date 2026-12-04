@@ -17,6 +17,7 @@ class AccessPermissions
             'master.suppliers' => ['label' => 'Supplier', 'group' => 'Master Data', 'icon' => 'truck', 'actions' => ['view', 'create', 'edit', 'delete', 'import']],
             'purchase.orders' => ['label' => 'Purchase Order', 'group' => 'Pembelian', 'icon' => 'cart-plus', 'actions' => ['view', 'create', 'edit', 'delete', 'confirm']],
             'purchase.receipts' => ['label' => 'Penerimaan Barang', 'group' => 'Pembelian', 'icon' => 'receipt', 'actions' => ['view', 'create']],
+            'purchase.payments' => ['label' => 'Pembayaran Pembelian', 'group' => 'Pembelian', 'icon' => 'credit-card', 'actions' => ['view', 'create', 'delete']],
             'purchase.returns' => ['label' => 'Retur dan Klaim Supplier', 'group' => 'Pembelian', 'icon' => 'box-arrow-up', 'actions' => ['view', 'create', 'approve', 'dispatch']],
             'sale.sales' => ['label' => 'Transaksi Penjualan', 'group' => 'Penjualan', 'icon' => 'cash-stack', 'actions' => ['view', 'create', 'edit', 'delete']],
             'inventory.stock' => ['label' => 'Monitoring Stok', 'group' => 'Inventori', 'icon' => 'clipboard-data', 'actions' => ['view']],
@@ -71,7 +72,7 @@ class AccessPermissions
             }
             $suffix = $name === $feature ? 'index' : substr($name, strlen($feature) + 1);
             $action = match ($suffix) {
-                'index', 'show', 'pdf', 'excel', 'print', 'label', 'movements' => 'view',
+                'index', 'show', 'pdf', 'excel', 'print', 'label', 'movements', 'proof' => 'view',
                 'create', 'store', 'supplier-products', 'order-items', 'availability' => 'create',
                 'edit', 'update', 'complete', 'minimum-stock', 'minimum-stock.update' => 'edit',
                 'approve', 'reject' => 'approve',

@@ -38,7 +38,7 @@ class PurchaseOrderLifecycleService
         DB::transaction(function () use ($order, $user, $reason) {
             $order = PurchaseOrder::lockForUpdate()->findOrFail($order->id);
             if ($order->status === 'cancelled') return;
-            abort_unless($order->canCancel(), 409, 'PO sudah memiliki penerimaan atau tidak dapat dibatalkan.');
+            abort_unless($order->canCancel(), 409, 'PO sudah memiliki penerimaan atau pembayaran, atau tidak dapat dibatalkan. Batalkan pembayarannya lebih dulu jika PO memang tidak jadi.');
             abort_if($order->status !== 'draft' && $user->role !== 'owner', 403, 'Pembatalan PO terkonfirmasi hanya dapat dilakukan owner.');
             $order->update(['status'=>'cancelled', 'cancelled_by'=>$user->id, 'cancelled_at'=>now(), 'cancellation_reason'=>$reason]);
         });

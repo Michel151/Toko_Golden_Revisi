@@ -4,6 +4,7 @@
 
 {{-- Menampilkan ringkasan, filter, dan daftar PO yang disiapkan controller. --}}
 @section('content')
+@php $showPaymentStatus = auth()->user()->canAccessRoute('purchase.payments.index'); @endphp
 <div class="procurement-heading d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
     <div class="d-flex align-items-center gap-3">
         <div class="heading-icon"><i class="bi bi-cart-check"></i></div>
@@ -126,6 +127,7 @@
                     <th>Tanggal</th>
                     <th>Progres</th>
                     <th class="text-center">Status</th>
+                    @if($showPaymentStatus)<th class="text-center">Status Bayar</th>@endif
                     <th class="text-end">Nilai PO</th>
                     <th>Dibuat Oleh</th>
                     <th class="text-center">Aksi</th>
@@ -165,6 +167,17 @@
                     <td class="text-center">
                         <span class="badge bg-{{ $colors[$order->status] }}">{{ $order->status_label }}</span>
                     </td>
+                    @if($showPaymentStatus)
+                    <td class="text-center">
+                        @php $paymentStatus = $order->paymentStatus(); @endphp
+                        @if($paymentStatus)
+                        <span class="badge bg-{{ \App\Models\PurchaseOrder::PAYMENT_STATUS_COLORS[$paymentStatus] }}">{{ \App\Models\PurchaseOrder::PAYMENT_STATUS_LABELS[$paymentStatus] }}</span>
+                        @if($paymentStatus !== 'paid')<div class="small text-muted text-nowrap">Sisa Rp {{ number_format($order->outstandingAmount(),0,',','.') }}</div>@endif
+                        @else
+                        <span class="text-muted">—</span>
+                        @endif
+                    </td>
+                    @endif
                     <td class="text-end fw-semibold">Rp {{ number_format($order->totalValue(),0,',','.') }}</td>
                     <td class="small text-muted">{{ $order->createdBy->name??'-' }}</td>
                     <td class="text-center text-nowrap">
@@ -214,7 +227,7 @@
                 </tr>
                 @empty
                 <tr>
-                    <td colspan="8" class="text-center text-muted py-5">
+                    <td colspan="{{ $showPaymentStatus ? 9 : 8 }}" class="text-center text-muted py-5">
                         <i class="bi bi-cart-x fs-2 d-block mb-2"></i>Belum ada purchase order
                     </td>
                 </tr>

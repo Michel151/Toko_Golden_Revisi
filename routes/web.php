@@ -144,7 +144,14 @@ Route::middleware(['auth', \App\Http\Middleware\EnsurePasswordIsCurrent::class])
         Route::resource('receipts', PurchaseReceiptController::class)->only(['index', 'create', 'store', 'show']);
     });
 
-    
+
+    // Pembayaran atas tagihan PO ke supplier (dicicil atau sekaligus).
+    Route::prefix('purchase')->name('purchase.')->middleware('permission:purchase.payments')->group(function () {
+        Route::post('payments/{payment}/cancel', [\App\Http\Controllers\Purchase\PurchasePaymentController::class, 'cancel'])->name('payments.cancel');
+        Route::get('payments/{payment}/proof', [\App\Http\Controllers\Purchase\PurchasePaymentController::class, 'proof'])->name('payments.proof');
+        Route::resource('payments', \App\Http\Controllers\Purchase\PurchasePaymentController::class)->only(['index', 'create', 'store']);
+    });
+
     Route::prefix('purchase')->name('purchase.')->middleware('permission:purchase.returns')->group(function () {
         Route::post('returns/{return}/approve', [\App\Http\Controllers\Purchase\PurchaseReturnController::class, 'approve'])->name('returns.approve');
         Route::post('returns/{return}/reject', [\App\Http\Controllers\Purchase\PurchaseReturnController::class, 'reject'])->name('returns.reject');

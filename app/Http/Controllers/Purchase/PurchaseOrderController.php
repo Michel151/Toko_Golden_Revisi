@@ -18,7 +18,8 @@ class PurchaseOrderController extends Controller
     public function index(Request $request)
     {
         ['from'=>$from, 'to'=>$to] = \App\Support\MonthlyDateRange::fromRequest($request);
-        $query = PurchaseOrder::with(['supplier', 'createdBy', 'items']);
+        $query = PurchaseOrder::with(['supplier', 'createdBy', 'items'])
+            ->withSum(['payments as paid_total' => fn ($payments) => $payments->whereNull('voided_at')], 'amount');
 
         if ($request->filled('status')) {
             $query->where('status', $request->status);
@@ -130,7 +131,8 @@ class PurchaseOrderController extends Controller
     // Menampilkan rincian PO, penerimaan, dan pesanan penggantinya.
     public function show(PurchaseOrder $order)
     {
-        $order->load(['supplier', 'createdBy', 'confirmedBy', 'cancelledBy', 'closedBy', 'items.product.buyUnit', 'items.productUnit.unit', 'receipts.items.location', 'receipts.receivedBy', 'replacementOrders', 'rootOrder']);
+        $order->load(['supplier', 'createdBy', 'confirmedBy', 'cancelledBy', 'closedBy', 'items.product.buyUnit', 'items.productUnit.unit', 'receipts.items.location', 'receipts.receivedBy', 'replacementOrders', 'rootOrder',
+            'payments' => fn ($query) => $query->with(['createdBy', 'voidedBy'])->latest('payment_date')->latest('id')]);
         return view('purchase.orders.show', compact('order'));
     }
 
