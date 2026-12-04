@@ -147,4 +147,37 @@ class ProductBuyPriceTest extends TestCase
             ]);
         }
     }
+
+    public function test_update_rejects_sell_price_below_last_buy_price_and_warns_when_equal(): void
+    {
+        $payload = $this->payload();
+        $this->post(route('master.products.store'), $payload)->assertSessionHasNoErrors();
+        $product = Product::firstOrFail();
+        $this->setStoredPrice($product, 35200);
+
+        // Bungkus dijual Rp35.000, di bawah harga beli terakhir Rp35.200: ditolak dan tidak tersimpan.
+        $payload['product_units'][3]['sell_price'] = '35.000';
+        $this->from(route('master.products.edit', $product))->put(route('master.products.update', $product), $payload)
+            ->assertRedirect(route('master.products.edit', $product))
+            ->assertSessionHasErrors(['product_units.3.sell_price' => 'Harga jual Bungkus (Rp35.000) tidak boleh di bawah harga beli terakhir (Rp35.200).']);
+        $this->assertDatabaseHas('product_units', ['unit_id' => $payload['product_units'][3]['unit_id'], 'sell_price' => 36000]);
+
+        // Harga jual sama dengan harga beli boleh disimpan, tetapi diberi peringatan di daftar barang.
+        $payload['product_units'][3]['sell_price'] = '35.200';
+        $this->put(route('master.products.update', $product), $payload)->assertSessionHasNoErrors()
+            ->assertSessionHas('price_warning', 'Harga jual Bungkus sama dengan harga beli terakhir, sehingga tidak ada keuntungan.');
+        $this->assertDatabaseHas('product_units', ['unit_id' => $payload['product_units'][3]['unit_id'], 'sell_price' => 35200]);
+        $this->get(route('master.products.index'))->assertSee('Harga jual Bungkus sama dengan harga beli terakhir');
+
+        // Harga di atas harga beli tidak memunculkan peringatan.
+        $payload['product_units'][3]['sell_price'] = '36.000';
+        $this->put(route('master.products.update', $product), $payload)->assertSessionHasNoErrors()->assertSessionMissing('price_warning');
+    }
+
+    public function test_new_product_without_buy_price_is_not_blocked_by_price_validation(): void
+    {
+        $payload = $this->payload();
+        $payload['product_units'][3]['sell_price'] = 0;
+        $this->post(route('master.products.store'), $payload)->assertSessionHasNoErrors();
+    }
 }

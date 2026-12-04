@@ -36,11 +36,17 @@ class ProductController extends Controller
         if ($request->filled('status')) {
             $query->where('is_active', $request->status === 'active');
         }
+        // Barang aktif yang harga jualnya sama dengan atau di bawah harga beli terakhir pada salah satu satuan.
+        $underpricedIds = Product::underpricedIds();
+        if ($request->input('price_issue') === 'underpriced') {
+            $query->whereIn('id', $underpricedIds);
+        }
 
         $products   = $query->orderBy('name')->orderBy('id')->paginate(25)->withQueryString();
         $categories = Category::orderBy('name')->get();
+        $underpricedCount = count($underpricedIds);
 
-        return view('master.products.index', compact('products', 'categories'));
+        return view('master.products.index', compact('products', 'categories', 'underpricedCount'));
     }
 
     // Membuka form tambah barang dan mengisi daftar pilihannya.
@@ -165,6 +171,7 @@ class ProductController extends Controller
             $product = Product::lockForUpdate()->findOrFail($product->id);
             // Hitung setelah barang dikunci agar harga dari penerimaan yang baru masuk tidak tertimpa.
             $this->applyCalculatedBuyPrices($request, $product);
+            $this->validateSellPricesAgainstBuyPrices($request);
             if ($request->boolean('is_expirable') !== $product->is_expirable && $product->isExpirySettingLocked()) {
                 throw \Illuminate\Validation\ValidationException::withMessages([
                     'is_expirable' => 'Pengaturan kedaluwarsa tidak dapat diubah karena barang sudah memiliki stok atau riwayat transaksi.',
@@ -193,7 +200,13 @@ class ProductController extends Controller
             $this->syncProductSuppliers($product, $request);
         });
 
-        return redirect()->route('master.products.index')->with('success', 'Barang berhasil diperbarui.');
+        // Harga jual yang sama dengan harga beli tetap boleh disimpan, tetapi diberi peringatan karena tidak ada keuntungan.
+        $breakEvenUnits = $this->breakEvenUnitNames($request);
+
+        return redirect()->route('master.products.index')->with('success', 'Barang berhasil diperbarui.')
+            ->with('price_warning', $breakEvenUnits
+                ? 'Harga jual '.implode(', ', $breakEvenUnits).' sama dengan harga beli terakhir, sehingga tidak ada keuntungan.'
+                : null);
     }
 
     // Menghapus barang jika stok dan catatan yang masih terkait mengizinkan.
@@ -487,6 +500,31 @@ class ProductController extends Controller
         }
 
         $request->merge(['product_units' => $units]);
+    }
+
+    // Menolak harga jual di bawah harga beli terakhir pada satuan yang sama; barang tanpa harga beli tidak dicek.
+    private function validateSellPricesAgainstBuyPrices(Request $request): void
+    {
+        $unitNames = Unit::whereIn('id', collect($request->product_units)->pluck('unit_id'))->pluck('name', 'id');
+        $errors = [];
+        foreach ($request->product_units as $index => $unit) {
+            $buyPrice = round((float) ($unit['buy_price'] ?? 0), 2);
+            $sellPrice = round((float) $unit['sell_price'], 2);
+            if ($buyPrice > 0 && $sellPrice < $buyPrice) {
+                $errors["product_units.$index.sell_price"] = 'Harga jual '.($unitNames[$unit['unit_id']] ?? 'satuan')
+                    .' (Rp'.number_format($sellPrice, 0, ',', '.').') tidak boleh di bawah harga beli terakhir (Rp'.number_format($buyPrice, 0, ',', '.').').';
+            }
+        }
+        if ($errors) throw \Illuminate\Validation\ValidationException::withMessages($errors);
+    }
+
+    // Mengambil nama satuan yang harga jualnya sama persis dengan harga beli terakhir.
+    private function breakEvenUnitNames(Request $request): array
+    {
+        $units = collect($request->product_units)->filter(fn ($unit) => round((float) ($unit['buy_price'] ?? 0), 2) > 0
+            && round((float) $unit['sell_price'], 2) === round((float) $unit['buy_price'], 2));
+
+        return Unit::whereIn('id', $units->pluck('unit_id'))->pluck('name')->all();
     }
 
     // Mengubah batas minimum yang diisi pengguna menjadi jumlah dalam satuan dasar.

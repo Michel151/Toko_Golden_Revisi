@@ -97,6 +97,15 @@ class ProductImportPreviewService
                 'harga_jual'=>'required|numeric|decimal:0,2|min:0|max:9999999999999.99',
             ]);
             if ($validation->fails()) { $invalidUnits[$code]=true; $fail('Satuan',$row['_row'],implode(' ',$validation->errors()->all())); continue; }
+            // Harga jual tidak boleh di bawah harga beli pada satuan yang sama; harga yang sama boleh, tetapi diberi peringatan.
+            $buyPrice = round((float) $row['harga_beli'], 2); $sellPrice = round((float) $row['harga_jual'], 2);
+            $priceLabel = fn ($value) => 'Rp'.number_format($value, 0, ',', '.');
+            if ($buyPrice > 0 && $sellPrice < $buyPrice) {
+                $invalidUnits[$code]=true;
+                $fail('Satuan',$row['_row'],'Harga jual '.$row['satuan'].' ('.$priceLabel($sellPrice).') tidak boleh di bawah harga beli ('.$priceLabel($buyPrice).').');
+                continue;
+            }
+            if ($buyPrice > 0 && $sellPrice === $buyPrice) $warn('Satuan',$row['_row'],'Harga jual '.$row['satuan'].' sama dengan harga beli, sehingga tidak ada keuntungan.');
             $name = $key($row['satuan']);
             if (isset($units[$code][$name])) { $invalidUnits[$code]=true; $fail('Satuan',$row['_row'],'Satuan ganda untuk barang yang sama.'); continue; }
             $units[$code][$name] = $row;

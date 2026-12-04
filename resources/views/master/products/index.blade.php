@@ -29,6 +29,24 @@
 </div>
 @endif
 
+{{-- Peringatan setelah menyimpan barang yang harga jualnya sama dengan harga beli terakhir. --}}
+@if(session('price_warning'))
+<div class="alert alert-warning alert-dismissible fade show" role="alert">
+    <i class="bi bi-exclamation-triangle me-2" aria-hidden="true"></i>{{ session('price_warning') }}
+    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Tutup"></button>
+</div>
+@endif
+
+{{-- Peringatan barang aktif yang harga jualnya sama dengan atau di bawah harga beli terakhir. --}}
+@if($underpricedCount > 0)
+<div class="alert alert-warning py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <span><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i><strong>{{ number_format($underpricedCount, 0, ',', '.') }} barang</strong> memiliki harga jual sama dengan atau di bawah harga beli terakhir.</span>
+    @if(request('price_issue') !== 'underpriced')
+    <a href="{{ route('master.products.index', ['price_issue' => 'underpriced']) }}" class="alert-link">Tampilkan <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+    @endif
+</div>
+@endif
+
 <form class="app-unified-filter app-filter-bar mb-3" method="GET">
     <div class="app-unified-field app-unified-search">
         <label for="productSearch">Cari Barang</label>
@@ -52,6 +70,13 @@
             <option value="">Semua Status</option>
             <option value="active" @selected(request('status') === 'active')>Aktif</option>
             <option value="inactive" @selected(request('status') === 'inactive')>Nonaktif</option>
+        </select>
+    </div>
+    <div class="app-unified-field">
+        <label for="productPriceIssue">Peringatan Harga</label>
+        <select id="productPriceIssue" name="price_issue" class="form-select form-select-sm">
+            <option value="">Semua Barang</option>
+            <option value="underpriced" @selected(request('price_issue') === 'underpriced')>Harga jual ≤ harga beli</option>
         </select>
     </div>
     <div class="app-unified-actions">
@@ -92,6 +117,8 @@
                         $sellPrice = (float) ($saleUnit->sell_price ?? $product->sell_price_wholesale);
                         $buyPrice = round($product->lastBuyBaseCost() * (float) ($saleUnit->conversion_to_base ?? ($product->conversion_factor ?: 1)), 2);
                         $marginAmount = $sellPrice - $buyPrice;
+                        // Peringatan hanya untuk barang aktif, sama seperti jumlah pada info di atas tabel.
+                        $isUnderpriced = $product->is_active && $product->isUnderpriced();
                     @endphp
                     <tr>
                         <td class="text-muted">{{ $products->firstItem() + $loop->index }}</td>
@@ -100,6 +127,9 @@
                             <div class="small text-muted font-monospace"><i class="bi bi-upc-scan me-1"></i>{{ $product->barcode ?? '-' }}</div>
                             @if($isLow)
                             <span class="badge bg-{{ $totalStock <= 0 ? 'danger' : 'warning text-dark' }}">{{ $totalStock <= 0 ? 'Stok Habis' : 'Stok Rendah' }}</span>
+                            @endif
+                            @if($isUnderpriced)
+                            <span class="badge bg-danger" title="Satuan bermasalah: {{ $product->underpricedUnits()->pluck('unit.name')->filter()->implode(', ') }}">Harga Jual ≤ Harga Beli</span>
                             @endif
                         </td>
                         <td class="text-muted small">{{ $product->category->name ?? '-' }}</td>
@@ -119,7 +149,7 @@
                         <td class="text-end small text-nowrap">Rp {{ number_format($sellPrice, 0, ',', '.') }}<span class="text-muted"> /{{ $priceUnitName }}</span></td>
                         <td class="text-end small text-nowrap">
                             @if($buyPrice > 0)
-                                <span class="fw-semibold {{ $marginAmount < 0 ? 'text-danger' : 'text-success' }}">{{ number_format($marginAmount / $buyPrice * 100, 1, ',', '.') }}%</span>
+                                <span class="fw-semibold {{ $marginAmount <= 0 ? 'text-danger' : 'text-success' }}">{{ number_format($marginAmount / $buyPrice * 100, 1, ',', '.') }}%</span>
                             @else
                                 <span class="text-muted">—</span>
                             @endif

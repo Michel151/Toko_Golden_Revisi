@@ -362,9 +362,11 @@
                                     <td>
                                         <div class="input-group">
                                             <span class="input-group-text">Rp</span>
-                                            <input type="text" name="product_units[{{ $i }}][sell_price]" class="form-control js-currency-input sell-price-input"
+                                            <input type="text" name="product_units[{{ $i }}][sell_price]" class="form-control js-currency-input sell-price-input @error("product_units.$i.sell_price") is-invalid @enderror"
                                                    value="{{ number_format((float) ($unitRow['sell_price'] ?? 0), 0, ',', '.') }}" inputmode="numeric" required>
                                         </div>
+                                        {{-- Pesan harga dari server juga tampil di daftar kesalahan atas; di bawah kolom diganti peringatan langsung. --}}
+                                        <div class="small mt-1 price-alert" hidden></div>
                                     </td>
                                     <td class="text-end margin-cell"><div class="fw-semibold margin-percent">—</div><div class="small text-muted margin-amount"></div></td>
                                     <td class="text-center"><input type="radio" class="form-check-input base-radio" name="base_unit_radio" value="{{ $i }}" @checked((string) $baseIndex === (string) $i)></td>
@@ -380,6 +382,7 @@
                     <div class="form-text">
                         <i class="bi bi-lock me-1"></i>Harga beli tidak diisi di sini. Nilainya diperbarui otomatis dari penerimaan barang terakhir
                         atau import barang. Margin = (harga jual − harga beli) ÷ harga beli.
+                        Harga jual tidak boleh di bawah harga beli terakhir.
                     </div>
                     <div class="small fw-semibold mt-2" id="unitPreview"></div>
                 </div>
@@ -590,8 +593,12 @@ function updatePriceInfo(domRows, rows) {
         const percent = row.querySelector('.margin-percent');
         const amount = row.querySelector('.margin-amount');
 
+        const alert = row.querySelector('.price-alert');
         row.querySelector('.buy-price-display').value = buyPrice > 0 ? formatPrice(buyPrice) : '—';
-        percent.classList.remove('text-danger', 'text-success');
+        percent.classList.remove('text-danger', 'text-success', 'text-warning-emphasis');
+        // Harga jual di bawah harga beli ditolak saat disimpan; harga yang sama boleh, tetapi diberi peringatan.
+        alert.hidden = true;
+        alert.classList.remove('text-danger', 'text-warning-emphasis');
         if (buyPrice <= 0) {
             percent.textContent = '—';
             amount.textContent = baseUnitCost > 0 ? '' : 'Belum ada harga beli';
@@ -599,9 +606,18 @@ function updatePriceInfo(domRows, rows) {
         }
         const profit = sellPrice - buyPrice;
         percent.textContent = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1, minimumFractionDigits: 1 }).format(profit / buyPrice * 100) + '%';
-        percent.classList.add(profit < 0 ? 'text-danger' : 'text-success');
+        percent.classList.add(profit < 0 ? 'text-danger' : (profit === 0 ? 'text-warning-emphasis' : 'text-success'));
         amount.textContent = (profit < 0 ? '−Rp' : 'Rp') + formatPrice(Math.abs(Math.round(profit)));
         amount.classList.toggle('text-danger', profit < 0);
+        // Tanda merah dari server ikut hilang setelah harga jual diperbaiki.
+        row.querySelector('.sell-price-input').classList?.toggle('is-invalid', profit < 0);
+        if (profit <= 0) {
+            alert.hidden = false;
+            alert.classList.add(profit < 0 ? 'text-danger' : 'text-warning-emphasis');
+            alert.textContent = profit < 0
+                ? 'Harga jual tidak boleh di bawah harga beli terakhir (Rp' + formatPrice(buyPrice) + ').'
+                : 'Harga jual sama dengan harga beli, tidak ada keuntungan.';
+        }
     });
 }
 
@@ -616,7 +632,7 @@ function addProductUnitRow() {
         <td><select name="product_units[${productUnitIndex}][contains_unit_index]" class="form-select contains-unit-select"><option value="">Dasar</option></select></td>
         <td class="d-none" aria-hidden="true"><input type="text" class="form-control conversion-preview" value="1" readonly></td>
         <td><div class="input-group"><span class="input-group-text">Rp</span><input type="text" class="form-control buy-price-display bg-body-secondary" value="—" readonly tabindex="-1" aria-label="Harga beli terakhir"></div></td>
-        <td><div class="input-group"><span class="input-group-text">Rp</span><input type="text" name="product_units[${productUnitIndex}][sell_price]" class="form-control js-currency-input sell-price-input" value="0" inputmode="numeric" required></div></td>
+        <td><div class="input-group"><span class="input-group-text">Rp</span><input type="text" name="product_units[${productUnitIndex}][sell_price]" class="form-control js-currency-input sell-price-input" value="0" inputmode="numeric" required></div><div class="small mt-1 price-alert" hidden></div></td>
         <td class="text-end margin-cell"><div class="fw-semibold margin-percent">—</div><div class="small text-muted margin-amount"></div></td>
         <td class="text-center"><input type="radio" class="form-check-input base-radio" name="base_unit_radio" value="${productUnitIndex}"></td>
         <td class="text-center"><input type="radio" class="form-check-input purchase-radio" name="purchase_unit_radio" value="${productUnitIndex}"></td>

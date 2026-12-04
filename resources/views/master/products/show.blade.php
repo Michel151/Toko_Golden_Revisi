@@ -76,7 +76,15 @@
         <div class="detail-row"><span class="detail-label">Minimum Stok Total</span><span class="detail-value">{{ $product->displayStock($minimum) }}</span></div>
     </div></div></div>
     <div class="col-lg-5"><div class="card detail-card h-100"><div class="card-header bg-white border-0 pt-3"><h6 class="fw-bold mb-0"><i class="bi bi-tags text-warning me-2"></i>Informasi Harga</h6></div><div class="card-body d-flex flex-column gap-3">
-        @foreach($product->productUnits->sortByDesc('conversion_to_base') as $productUnit)<div class="price-box"><div class="small text-muted">{{ $productUnit->unit->name }}</div><div class="fs-5 fw-bold text-success">Rp {{ number_format($productUnit->sell_price,0,',','.') }}</div><small class="text-muted">Beli: Rp {{ number_format($productUnit->buy_price,0,',','.') }}</small></div>@endforeach
+        {{-- Satuan yang harga jualnya sama dengan atau di bawah harga beli terakhir ditandai merah (hanya barang aktif). --}}
+        @php $underpricedUnitIds=$product->is_active ? $product->underpricedUnits()->pluck('id')->all() : []; @endphp
+        @if($underpricedUnitIds)<div class="alert alert-warning small py-2 mb-0"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>Harga jual pada satuan bertanda merah sama dengan atau di bawah harga beli terakhir. Perbarui harga jual agar tidak rugi.</div>@endif
+        @foreach($product->productUnits->sortByDesc('conversion_to_base') as $productUnit)
+        @php $isUnderpricedUnit=in_array($productUnit->id,$underpricedUnitIds,true); @endphp
+        <div class="price-box {{ $isUnderpricedUnit ? 'border-danger' : '' }}"><div class="small text-muted">{{ $productUnit->unit->name }}</div><div class="fs-5 fw-bold {{ $isUnderpricedUnit ? 'text-danger' : 'text-success' }}">Rp {{ number_format($productUnit->sell_price,0,',','.') }}</div><small class="text-muted">Beli: Rp {{ number_format($productUnit->buy_price,0,',','.') }}</small>
+            @if($isUnderpricedUnit)<div class="small text-danger mt-1"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>Harga jual ≤ harga beli terakhir (Rp {{ number_format($product->lastBuyCostFor($productUnit),0,',','.') }})</div>@endif
+        </div>
+        @endforeach
     </div></div></div>
     {{-- Daftar harga beli dari setiap supplier, termurah di atas. --}}
     <div class="col-12"><div class="card detail-card" id="supplier-prices">

@@ -78,6 +78,10 @@
         <div class="small text-muted mb-1">Operasional lainnya</div>
         <a class="owner-action" href="{{ route('sale.sales.index',['status'=>'pending']) }}"><i class="bi bi-hourglass-split text-warning"></i><span>Nota belum dibayar<small class="d-block text-muted">{{ $pendingSalesCount }} nota</small></span><i class="bi bi-arrow-up-right"></i></a>
         <a class="owner-action" href="{{ route('purchase.orders.index') }}"><i class="bi bi-box-arrow-in-down text-primary"></i><span>Penerimaan belum lengkap<small class="d-block text-muted">{{ $pendingPO }} PO</small></span><i class="bi bi-arrow-up-right"></i></a>
+        @if($underpricedCount > 0 && auth()->user()->canAccessRoute('master.products.index'))
+        {{-- Barang yang harga jualnya perlu diperbarui karena tidak lagi di atas harga beli terakhir. --}}
+        <a class="owner-action" href="{{ route('master.products.index',['price_issue'=>'underpriced']) }}"><i class="bi bi-exclamation-triangle text-danger"></i><span>Harga jual ≤ harga beli<small class="d-block text-muted">{{ $underpricedCount }} barang</small></span><i class="bi bi-arrow-up-right"></i></a>
+        @endif
         </div>
     </section></div>
 </div>

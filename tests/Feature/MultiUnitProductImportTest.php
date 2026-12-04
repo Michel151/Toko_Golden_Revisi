@@ -177,4 +177,25 @@ class MultiUnitProductImportTest extends TestCase
         $this->assertEquals(51,$product->sellableStockBatches()->sum('quantity_remaining'));
         $this->assertDatabaseHas('stock_batches',['product_id'=>$product->id,'batch_code'=>'OLD-BATCH','quantity_remaining'=>24]);
     }
+
+    public function test_sell_price_below_buy_price_is_rejected_and_equal_price_is_only_warned(): void
+    {
+        // Slop DEMO001: beli Rp8.000, jual Rp7.000 (rugi) ditolak; Pcs DEMO002: beli = jual Rp2.000 hanya diberi peringatan.
+        $sheets=$this->sheets();$sheets['Satuan'][3][5]=7000;$sheets['Satuan'][6][5]=2000;
+        $plan=app(ProductImportService::class)->prepare($sheets);
+        $errors=collect($plan['errors'])->pluck('message');
+        $warnings=collect($plan['warnings'])->pluck('message');
+        $this->assertContains('Harga jual Slop (Rp7.000) tidak boleh di bawah harga beli (Rp8.000).',$errors);
+        $this->assertContains('Harga jual Pcs sama dengan harga beli, sehingga tidak ada keuntungan.',$warnings);
+        $this->assertNotContains('Harga jual Pcs sama dengan harga beli, sehingga tidak ada keuntungan.',$errors);
+        $run=$this->stage($sheets);
+        $this->post(route('master.products.import.store'),['token'=>$run->token,'confirmed'=>1])->assertSessionHasErrors('file');
+        $this->assertDatabaseCount('products',0);
+
+        // Tanpa harga rugi, harga yang sama tetap bisa diimpor.
+        $sheets=$this->sheets();$sheets['Satuan'][6][5]=2000;
+        $run=$this->stage($sheets);
+        $this->post(route('master.products.import.store'),['token'=>$run->token,'confirmed'=>1])->assertRedirect(route('master.products.index'));
+        $this->assertDatabaseCount('products',2);
+    }
 }

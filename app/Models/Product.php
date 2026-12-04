@@ -99,6 +99,34 @@ class Product extends Model
         return $conversion > 0 ? (float) $this->buy_price / $conversion : 0.0;
     }
 
+    // Harga beli terakhir yang dikonversi ke satu satuan barang, misalnya modal per Botol atau per Dus.
+    public function lastBuyCostFor(ProductUnit $unit): float
+    {
+        return round($this->lastBuyBaseCost() * (float) $unit->conversion_to_base, 2);
+    }
+
+    // Mengambil satuan yang harga jualnya sama dengan atau di bawah harga beli terakhir pada satuan yang sama.
+    // Barang tanpa harga beli belum bisa dibandingkan, jadi tidak dianggap bermasalah.
+    public function underpricedUnits(): \Illuminate\Support\Collection
+    {
+        if ($this->lastBuyBaseCost() <= 0) return collect();
+
+        return $this->productUnits->filter(fn ($unit) => (float) $unit->sell_price <= $this->lastBuyCostFor($unit))->values();
+    }
+
+    // Menandai barang yang minimal satu satuan jualnya tidak menghasilkan untung dari harga beli terakhir.
+    public function isUnderpriced(): bool
+    {
+        return $this->underpricedUnits()->isNotEmpty();
+    }
+
+    // Mengambil id barang aktif yang harga jualnya sama dengan atau di bawah harga beli pada salah satu satuan.
+    public static function underpricedIds(): array
+    {
+        return static::active()->with('productUnits')->get(['id', 'buy_price', 'conversion_factor'])
+            ->filter->isUnderpriced()->pluck('id')->all();
+    }
+
     // Mengambil nilai persediaan seluruh lokasi atau menghitung nilai untuk lokasi tertentu.
     public function inventoryValue(?int $locationId = null): float
     {

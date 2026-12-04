@@ -69,6 +69,8 @@ class DashboardController extends Controller
             ->whereHas('items', fn ($query) => $query->whereRaw('quantity_received + quantity_reserved < quantity_ordered'))->count();
 
         $totalProducts = Product::active()->count();
+        // Barang aktif yang harga jualnya sama dengan atau di bawah harga beli terakhir.
+        $underpricedCount = count(Product::underpricedIds());
         $expiringSoonCount = StockBatch::where('quantity_remaining', '>', 0)
             ->whereHas('product', fn ($query) => $query->active()->where('is_expirable', true))
             ->whereDate('expired_date', '>=', $today)
@@ -160,7 +162,7 @@ class DashboardController extends Controller
         return view('dashboard.index', compact(
             'salesToday', 'salesCount', 'salesYesterday', 'dailyGrowth',
             'salesMonth', 'salesMonthCount', 'averageTransaction', 'monthlyGrowth',
-            'pendingPO', 'totalProducts',
+            'pendingPO', 'totalProducts', 'underpricedCount',
             'expiringSoonCount', 'expiredBatchCount', 'expiringBatches',
             'salesChart', 'lowStockProducts', 'outOfStockCount', 'inventoryValue', 'sellableStock',
             'grossProfit', 'missingCostCount', 'salesWithoutItemsCount', 'pendingSalesCount', 'pendingSalesAmount',
