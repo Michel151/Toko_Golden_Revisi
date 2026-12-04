@@ -44,8 +44,14 @@ test('opening the picker fills whole transfer units in FEFO order and skips batc
     // Batch 4 Pcs tidak cukup untuk 1 Dus, jadi Dus diambil dari batch berikutnya.
     assert.deepEqual(picked(), [0, 2, 0]);
     assert.equal(run('batchProblem(item, products[0])'), '');
-    assert.equal(run('skippedNearerBatch(item, products[0])'), '');
     assert.equal(run('expiryPreviewText(item, products[0])'), 'Exp 01/03/2027');
+    // Sisa kecil di batch terdekat tetap diingatkan agar tidak tertinggal.
+    assert.equal(run('skippedNearerBatch(item, products[0])'), 'Masih ada 4 Pcs Exp 20/12/2026 di Gudang yang lebih dekat kedaluwarsa. Pakai satuan Pcs untuk ikut memindahkannya.');
+    // Jika sisa kecil itu ikut dipindahkan dengan satuan Pcs, peringatan hilang.
+    item.product_unit_id = 1;
+    item.batches = [{ stock_batch_id: 7, quantity: 4 }, { stock_batch_id: 8, quantity: 20 }, { stock_batch_id: 9, quantity: 0 }];
+    assert.equal(run('skippedNearerBatch(item, products[0])'), '');
+    assert.equal(run('expiryPreviewText(item, products[0])'), 'Exp 20/12/2026 (4 Pcs), 01/03/2027 (1 Dus 8 Pcs)');
 });
 
 test('changing the transfer quantity updates the chosen batches automatically', () => {

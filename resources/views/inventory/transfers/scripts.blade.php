@@ -276,11 +276,18 @@ function skippedNearerBatch(item, product) {
     const used = batches.filter(batch => selectedBatchQuantity(item, batch.id) > 0);
     if (!used.length) return '';
     const latestUsed = used.map(expiryKey).sort().pop();
-    // Batch dianggap terlewat jika masih bisa diambil minimal satu satuan transfer utuh.
-    const skipped = batches.find(batch => expiryKey(batch) < latestUsed && batchCapacity(batch, unit) - selectedBatchQuantity(item, batch.id) > 0);
+    // Batch dianggap terlewat jika masih ada sisa stok yang lebih dekat kedaluwarsa dari batch yang dipilih.
+    const conversion = Number(unit?.conversion_to_base || 1);
+    const leftover = batch => Number(batch.quantity) - selectedBatchQuantity(item, batch.id) * conversion;
+    const skipped = batches.find(batch => expiryKey(batch) < latestUsed && leftover(batch) > 0.00001);
     if (!skipped) return '';
     const origin = fromLocation.selectedOptions[0]?.textContent || 'lokasi asal';
-    return `Masih ada batch Exp ${formatExpiryDate(skipped.expired_date)} di ${origin} yang lebih dekat kedaluwarsa dan belum dipindahkan.`;
+    if (batchCapacity(skipped, unit) - selectedBatchQuantity(item, skipped.id) > 0) {
+        return `Masih ada batch Exp ${formatExpiryDate(skipped.expired_date)} di ${origin} yang lebih dekat kedaluwarsa dan belum dipindahkan.`;
+    }
+    // Sisa kurang dari satu satuan transfer hanya bisa ikut dipindahkan dengan satuan yang lebih kecil.
+    const baseUnit = [...product.product_units].sort((x, y) => x.conversion_to_base - y.conversion_to_base)[0];
+    return `Masih ada ${formatStok(leftover(skipped), product)} Exp ${formatExpiryDate(skipped.expired_date)} di ${origin} yang lebih dekat kedaluwarsa. Pakai satuan ${baseUnit?.name || 'terkecil'} untuk ikut memindahkannya.`;
 }
 
 // Menulis jumlah dalam satuan transfer beserta konversinya, misalnya "50 Botol (1 Dus 2 Botol)".

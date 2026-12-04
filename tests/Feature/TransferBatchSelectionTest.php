@@ -93,6 +93,36 @@ class TransferBatchSelectionTest extends TestCase
         $this->get(route('inventory.transfers.show', StockTransfer::firstOrFail()))->assertOk()->assertSee('Dipilih manual');
     }
 
+    public function test_fefo_order_is_the_same_for_preview_transfer_and_sale_including_ties(): void
+    {
+        // Dua batch dengan kedaluwarsa sama: yang diterima lebih dulu harus keluar lebih dulu.
+        $older = StockBatch::create(['product_id' => $this->product->id, 'location_id' => $this->gudang->id,
+            'received_date' => '2026-10-01', 'expired_date' => '2026-12-20', 'quantity_initial' => 3, 'quantity_remaining' => 3]);
+        Stock::where(['product_id' => $this->product->id, 'location_id' => $this->gudang->id])->update(['quantity' => 21]);
+
+        $preview = collect($this->product->fresh()->load('stockBatches')->sellableBatchPreview($this->gudang->id))->pluck('id')->all();
+        $this->assertSame([$older->id, $this->batch['near']->id, $this->batch['far']->id, $this->batch['undated']->id], $preview);
+
+        // Transfer tanpa pilihan mengikuti urutan pratinjau yang sama.
+        $this->transfer(5)->assertSessionHasNoErrors();
+        $this->assertSame([$older->id, $this->batch['near']->id], array_column(StockTransferItem::firstOrFail()->expiry_details, 'stock_batch_id'));
+        $this->assertSame(0.0, (float) $older->fresh()->quantity_remaining);
+        $this->assertSame(2.0, $this->remaining('near'));
+
+        // Penjualan dari lokasi tujuan tetap FEFO: batch hasil transfer dengan kedaluwarsa terdekat dipakai dulu.
+        $sold = app(\App\Services\StockService::class)->deductStock($this->product, $this->toko, 4, (string) $this->pcs->id);
+        $this->assertSame(['2026-12-20'], collect($sold)->pluck('stock_batch_id')->map(fn ($id) => StockBatch::find($id)->expired_date->toDateString())->unique()->values()->all());
+    }
+
+    public function test_empty_or_zero_batch_choices_fall_back_to_fefo(): void
+    {
+        $this->transfer(5, ['near' => 0, 'far' => 0])->assertSessionHasNoErrors();
+        $item = StockTransferItem::firstOrFail();
+        $this->assertSame('fefo', $item->batch_selection);
+        $this->assertSame(0.0, $this->remaining('near'));
+        $this->assertSame(9.0, $this->remaining('far'));
+    }
+
     public function test_batch_quantities_follow_the_transfer_unit(): void
     {
         $pack = ProductUnit::create(['product_id' => $this->product->id, 'unit_id' => Unit::create(['name' => 'Pack'])->id,
